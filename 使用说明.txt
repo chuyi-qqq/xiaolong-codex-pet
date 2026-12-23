@@ -1,4 +1,9 @@
-小珑 · 月白樱花版    0.6.0    Windows x64
+小珑 · 月白樱花版    0.7.0    Windows x64
+
+语言选择    English guide → GUIDE.en.txt
+  右键小珑，菜单底部选择「跟随系统」「简体中文」或「English」。立即生效，自动记住选择。
+  跟随系统会在启动时读取 Windows 界面语言。中文系统显示简体中文，其他语言默认英文。
+  会话名保留原文。安装向导首页有独立的中英文切换按钮。
 
 初次使用
   请先完整解压。四个 EXE 要放在同一目录。
@@ -35,7 +40,7 @@
   此操作会在当前用户的 Windows 登录启动项中增加 XiaoLong.CodexWatcher。
   登录时只启动轻量监听器，检测到桌面主窗口再显示小珑。可在同一菜单取消。
   手动退出小珑后，同一桌面进程内不会反复弹出。再次显示可双击 xiaolong.exe。
-  监听针对 Microsoft Store 的 OpenAI.Codex 桌面应用。此电脑上开始菜单显示名为 ChatGPT。
+  监听针对 Microsoft Store 的 OpenAI.Codex 桌面应用。开始菜单中的显示名称可能不同。
   直接用 start-together.exe 不需要登录启动项。两个启动选项都不需要 Hook。
 
 任务联动

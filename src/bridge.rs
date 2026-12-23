@@ -1,3 +1,4 @@
+use crate::language::tr;
 mod quota;
 mod rollout;
 mod tasks;
@@ -290,7 +291,7 @@ impl Model {
                 };
                 let code = (t.session.unwrap_or(t.id) % 10000) as u16;
                 TaskRow {
-                    name: named.unwrap_or_else(|| format!("任务 {code:04}")),
+                    name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
                         Mood::Approval => "等确认",
                         Mood::Thinking => "思考中",
@@ -325,7 +326,11 @@ impl Model {
         }
         if items.len() > 4 {
             rows.push(TaskRow {
-                name: format!("另有 {} 个任务", items.len() - 4),
+                name: if items.len() == 5 {
+                    crate::language::tr("另有 1 个任务", "1 more task").into()
+                } else {
+                    tr_format!("另有 {} 个任务", "{} more tasks", items.len() - 4)
+                },
                 state: "活跃",
                 tokens: None,
             })
@@ -398,9 +403,9 @@ impl Model {
                     "暂无数据"
                 };
                 let info = if !self.local_enabled {
-                    "已关闭本地读取"
+                    tr("已关闭本地读取", "Local reading is off")
                 } else {
-                    "等候 Codex 更新用量"
+                    tr("等候 Codex 更新用量", "Waiting for Codex to update usage")
                 };
                 vec![
                     format!("本地估算 · {source}"),
@@ -414,9 +419,9 @@ impl Model {
                         })
                         .unwrap_or_else(|| {
                             if self.listening {
-                                "暂无近期用量记录".into()
+                                tr("暂无近期用量记录", "No recent usage").into()
                             } else {
-                                "尚未收到用量记录".into()
+                                tr("尚未收到用量记录", "No usage yet").into()
                             }
                         }),
                     info.into(),

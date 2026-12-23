@@ -1,0 +1,114 @@
+XiaoLong · Moon Blossom    0.7.0    Windows x64
+简体中文请看 使用说明.txt
+
+FIRST LAUNCH
+  Extract the entire ZIP to a writable folder. Keep all four executables together.
+  Run xiaolong.exe. The pet needs no administrator rights, extra account or network access.
+  Right-click XiaoLong and select System, 简体中文 or English at the bottom.
+  System uses the Windows display language at launch. Chinese locales use Simplified
+  Chinese. All other locales use English. A manual choice applies immediately and
+  is saved with your other preferences. Session titles keep their original text.
+
+  start-together.exe opens XiaoLong and the Microsoft Store version of Codex once.
+  pet-setup.exe offers optional installation, a custom data path and hook forwarding.
+  pet-hook.exe forwards events. You do not need to open it. Simply launching the pet
+  leaves your Codex hooks unchanged.
+
+CONTROLS
+  Click the badge, the lower half of the pet or the tray icon to see tasks and usage.
+  Tap her head or cheek for a reaction. Drag to carry her, release to land.
+  Right-click for settings. Use the back arrow or Left to go back. Esc closes the menu.
+  Activities lets you play a gesture or the full sequence. Turn off Roam and fly to
+  keep her nearby. Idle animations pause when an active task takes priority.
+  Appearance lets you choose a size, enable edge peeking, select a skin or turn on
+  Night mode. Switching themes keeps the original colors of the character.
+  The main menu also has sound, click-through and quit controls. Right-click the
+  tray icon and choose Unlock to turn off click-through.
+
+DESKTOP
+  Hide sends XiaoLong to the tray and pauses drawing. Local task updates continue.
+  Click the tray icon or launch xiaolong.exe again to bring her back.
+  Hover over the icon for task and quota information. Badge privacy switches apply.
+  Desktop controls always-on-top, hiding in full screen, power saving and opacity.
+  Full screen on the pet's monitor hides her until you leave it, unless she was
+  hidden manually. Return to main screen can help after a monitor change.
+  Choose 40%, 60%, 80% or 100% opacity. Hover, drag or an approval request restores
+  full opacity. Save power lowers the frame rate and disables panel transitions.
+  Windows animation preferences also apply.
+  Usage cards stay open for 12 seconds. Hover to extend, or choose Pin card.
+  Refresh checks local data. Clicking the body, opening settings, dragging or hiding
+  closes the card and clears its pin.
+
+LAUNCH WITH CODEX
+  Right-click → Codex → Launch with Codex. Review and confirm the change.
+  This creates a per-user Windows sign-in entry named XiaoLong.CodexWatcher.
+  A small watcher waits for the main Microsoft Store Codex window before showing
+  the pet. Quit suppresses reopening for the current Codex process. You can still
+  start XiaoLong manually. Turn the option off in the same menu to remove the entry.
+  For a single launch, start-together.exe requires no sign-in entry. Neither option
+  requires hooks.
+
+TASKS AND PRIVACY
+  With one task, the badge stays compact. With multiple tasks, up to four rows are
+  shown, approval requests first. Extra tasks appear as a count.
+  Click to see per-task tokens. All active shows a total only when every active
+  task has attributable usage. A dash means unknown. Zero means an observed zero.
+  Before screen sharing, consider turning off Codex → Show names for multiple tasks.
+  Titles may contain private information or old names. With local reading, task
+  display and names enabled, XiaoLong matches titles in the final 128 KiB of the
+  local session_index.jsonl only during concurrent tasks. Filtered or missing titles
+  use task numbers. The pet does not infer steps from prompts or command output.
+  Events can be incomplete, delayed or retried. Check results and handle approvals
+  in Codex. A finished turn does not imply that tests passed.
+
+USAGE
+  Under Codex, choose whether the overhead badge shows task status, remaining quota
+  or both. Missing quota windows are hidden. Valid local snapshots are at most
+  30 minutes old and may lag behind your account.
+  By default XiaoLong reads tails and new events from up to four recent session logs
+  from today and yesterday. Turn off Read recent tasks and usage to stop this.
+  The pet does not store or forward conversation bodies, log in or query online limits.
+  This week counts observed token changes from local Monday midnight. Restarting,
+  disabling local reading or missing events can undercount. Quota resets separately.
+  This task includes tokens attributable to the current main turn. Latest session may
+  span multiple tasks. This run may appear when optional hook usage is available.
+  Last request breaks down input and output. Cache hit is cached input divided by
+  total input as a percentage. Missing data or zero input gives a dash.
+  Reasoning is part of output. Average output sums attributable completed main-task
+  output over the last 60 seconds and divides by 60. This includes reasoning and
+  waiting time and excludes helper tasks. No recent data gives a dash.
+
+OPTIONAL SETUP
+  Open pet-setup.exe and choose a new or empty app folder. Choose a separate data
+  folder or leave it blank to use data inside the app folder. The first screen has
+  its own language button. Registration and hook forwarding are off by default.
+  For hooks, a simple path without spaces avoids shell quoting differences. Check
+  the event list, command and file paths in the preview before approving. Setup
+  backs up an existing configuration before merging. Review and trust the new
+  entries in Codex via /hooks or the corresponding settings. Never bypass trust.
+  Quit the portable copy before launching the installed copy.
+
+CUSTOM SKINS
+  Appearance → Open skin folder. Add transparent PNGs and select Custom.
+  Required file is idle.png. Optional files include blink.png, think.png,
+  approval.png, cheer.png, sad.png, type.png, type-a.png, type-b.png, drag.png,
+  drag-a.png, drag-b.png, wave-up.png, wave-in.png, wave-out.png, wave-down.png,
+  stretch.png, nap.png, tail.png, hug.png, fly-ready.png, fly-up.png, fly-glide.png,
+  fly-down.png, star-hold.png, star-throw.png, star-catch.png and star-cheek.png.
+  Align the feet and leave transparent margins. Use 16–2048 pixels per side and
+  up to 8 MiB per file. Invalid updates keep the last working image.
+
+UPDATES AND REMOVAL
+  For a portable update, quit the pet and stop its watcher before replacing program
+  files. Keep data, custom skins and data-dir.txt. For an installed copy, use the
+  matching setup version to uninstall before reinstalling with the same data folder.
+  For portable removal, disable Launch with Codex and quit. For installed copies,
+  use Uninstall in the matching original setup or Windows Installed apps if registered.
+  Review the preview. Verified app files go to the Recycle Bin. Settings and custom
+  files are kept. Backup recycling is optional. Do not share your data folder.
+
+CREDITS
+  https://github.com/chuyi-qqq/xiaolong-codex-pet
+  MIT code. Artwork and demos by chuyi-qqq under CC BY 4.0. See ARTWORK.md and
+  the included licenses and third-party notices. Independent project, unaffiliated
+  with OpenAI.

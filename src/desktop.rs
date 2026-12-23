@@ -133,27 +133,30 @@ impl Resident {
 }
 
 fn hint(task: &str, lines: &[String], p: &Prefs, hidden: bool) -> String {
-    let mut first = String::from("小珑");
+    let mut first = String::from(tr("小珑", "XiaoLong"));
     if p.show_task && !task.is_empty() {
         first.push_str(" · ");
-        first.push_str(task)
+        first.push_str(status(task))
     }
     if p.show_quota {
         for (label, left, _) in lines.iter().skip(1).filter_map(|s| menu::meter(s)).take(2) {
             let title = match label {
-                "7 天" => "周",
-                "5 小时" => "5小时",
+                "7 天" => tr("周", "Week"),
+                "5 小时" => tr("5小时", "5h"),
                 _ => continue,
             };
             first.push_str(&format!(" · {title} {left}%"));
         }
     }
     let action = if hidden {
-        "左击恢复小珑"
+        tr("左击恢复小珑", "Click to restore")
     } else {
-        "左击查看用量"
+        tr("左击查看用量", "Click for usage")
     };
-    format!("{first}\n{action} · 右击设置")
+    tr_format!(
+        "{first}\n{action} · 右击设置",
+        "{first}\n{action} · Right-click for settings"
+    )
 }
 
 pub(super) fn cadence(pose: Pose, eco: bool, dragging: bool) -> u32 {

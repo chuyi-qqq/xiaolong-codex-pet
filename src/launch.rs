@@ -1,4 +1,5 @@
 //! Optional Windows desktop companion launch. No Codex hooks or CLI calls.
+use crate::language::tr;
 use std::env;
 use std::io;
 use std::mem::size_of;
@@ -27,7 +28,8 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn current_exe() -> Result<std::path::PathBuf, String> {
-    env::current_exe().map_err(|e| format!("无法获取桌宠位置 ({e})"))
+    env::current_exe()
+        .map_err(|e| tr_format!("无法获取桌宠位置 ({e})", "Could not locate XiaoLong ({e})"))
 }
 
 /// Ask the shell to resolve the registered app across Store upgrades.
@@ -46,8 +48,9 @@ pub fn activate_codex() -> Result<(), String> {
             Ok(())
         } else {
             let err = io::Error::last_os_error();
-            Err(format!(
-                "无法打开 Codex 桌面版，请检查 Windows 应用注册 ({err})"
+            Err(tr_format!(
+                "无法打开 Codex 桌面版，请检查 Windows 应用注册 ({err})",
+                "Could not open Codex. Check the Windows app registration ({err})"
             ))
         };
         if hr >= 0 {
@@ -161,7 +164,12 @@ fn spawn(exe: &Path, argument: &str) -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("无法启动桌宠组件 ({e})"))
+        .map_err(|e| {
+            tr_format!(
+                "无法启动桌宠组件 ({e})",
+                "Could not start a XiaoLong component ({e})"
+            )
+        })
 }
 
 // Use a stable name scoped to this session and installation, including in the uninstaller.
@@ -287,14 +295,24 @@ pub fn stop_watch() {
 }
 
 fn login_command(exe: &Path) -> Result<String, String> {
-    let text = exe.to_str().ok_or("无法识别桌宠路径")?;
+    let text = exe
+        .to_str()
+        .ok_or(tr("无法识别桌宠路径", "Unrecognized XiaoLong path."))?;
     let text = text.strip_prefix(r"\\?\").unwrap_or(text);
     if !Path::new(text).is_absolute() || text.contains(['"', '\0']) {
-        return Err("登录启动需要有效的完整路径".into());
+        return Err(tr(
+            "登录启动需要有效的完整路径",
+            "Choose a valid absolute path for sign-in startup.",
+        )
+        .into());
     }
     let command = format!(r#""{text}" --watch"#);
     if command.encode_utf16().count() > 260 {
-        return Err("桌宠安装路径过长，无法注册登录启动".into());
+        return Err(tr(
+            "桌宠安装路径过长，无法注册登录启动",
+            "The install path is too long for sign-in startup.",
+        )
+        .into());
     }
     Ok(command)
 }
@@ -312,8 +330,9 @@ impl Drop for RunKey {
 }
 
 fn registry_error(status: u32) -> String {
-    format!(
+    tr_format!(
         "无法访问桌宠登录启动项 ({})",
+        "Cannot access the XiaoLong sign-in entry ({})",
         io::Error::from_raw_os_error(status as i32)
     )
 }
@@ -395,10 +414,15 @@ pub fn set_login_watch(enabled: bool) -> Result<(), String> {
         return disable_login_for(&exe);
     }
     let command = wide(&login_command(&exe)?);
-    let key = run_key(true, true)?.ok_or("无法打开登录启动项")?;
+    let key =
+        run_key(true, true)?.ok_or(tr("无法打开登录启动项", "Cannot open the sign-in entry."))?;
     let state = entry(&key, &command)?;
     if state == Entry::Other {
-        return Err("同名登录启动项已有其他内容，已保留原值".into());
+        return Err(tr(
+            "同名登录启动项已有其他内容，已保留原值",
+            "A different entry already uses this name. It was left unchanged.",
+        )
+        .into());
     }
     if state == Entry::Absent {
         let status = unsafe {

@@ -16,15 +16,15 @@ pub(super) fn meter(line: &str) -> Option<(&str, u8, &str)> {
 
 fn time_left(value: &str) -> String {
     let Some((h, mmss)) = value.split_once(':') else {
-        return "时间未知".into();
+        return tr("时间未知", "Unknown").into();
     };
     let Some((m, _)) = mmss.split_once(':') else {
-        return "时间未知".into();
+        return tr("时间未知", "Unknown").into();
     };
     match h.parse::<u32>() {
-        Ok(hours @ 24..) => format!("{}天 {}时{}分", hours / 24, hours % 24, m),
+        Ok(hours @ 24..) => tr_format!("{}天 {}时{}分", "{}d {}h {}m", hours / 24, hours % 24, m),
         Ok(_) => value.into(),
-        Err(_) => "时间未知".into(),
+        Err(_) => tr("时间未知", "Unknown").into(),
     }
 }
 const DARK: u32 = 0x2d2649;
@@ -197,7 +197,8 @@ impl Sheet {
     fn ring(&mut self, x: f32, label: &str, percent: u8, wide: bool) {
         let y = 155.;
         let (label, color) = match label {
-            "7 天" | "7天" | "周" => ("周额度", PINK),
+            "7 天" | "7天" | "周" => (tr("周额度", "Weekly"), PINK),
+            "5 小时" => (tr("5 小时", "5h"), VIOLET),
             text => (text, VIOLET),
         };
         let r = if wide { 19. } else { 15. };
@@ -207,12 +208,29 @@ impl Sheet {
         }
         self.star(x, y, r * 0.42, color);
         let left = x + r + 11.;
-        self.txt(&format!("{label}剩余"), left, y - 19., 12., false, FADE);
         self.txt(
-            &format!("{percent}%"),
+            &tr_format!("{label}剩余", "{label}"),
+            left,
+            y - 19.,
+            12.,
+            false,
+            FADE,
+        );
+        self.txt(
+            &tr_format!("{percent}%", "{percent}% left"),
             left,
             y - 3.,
-            if wide { 21. } else { 18. },
+            if english() {
+                if wide {
+                    18.
+                } else {
+                    16.
+                }
+            } else if wide {
+                21.
+            } else {
+                18.
+            },
             true,
             color,
         )
@@ -263,30 +281,39 @@ impl Sheet {
             Transform::from_row(z, 0., 0., z, 30. * s, 21. * s),
             None,
         );
-        self.txt("小珑", 105., 31., 20., true, DARK);
-        self.star(158., 39., 5., 0xe6a64a);
-        self.star(165., 45., 3., 0xc29ee6);
+        self.txt(
+            tr("小珑", "XiaoLong"),
+            105.,
+            31.,
+            if english() { 17. } else { 20. },
+            true,
+            DARK,
+        );
+        if !english() {
+            self.star(158., 39., 5., 0xe6a64a);
+            self.star(165., 45., 3., 0xc29ee6);
+        }
         self.boxed([201., 27., 69., 28.], 12., 0xeee8fa, 235);
         self.hit(54, [201., 27., 69., 28.], 12.);
         self.line(&[[212., 38.], [216., 42.], [220., 38.]], VIOLET, 1.65);
         self.line(&[[212., 45.], [220., 45.]], VIOLET, 1.4);
-        self.txt("收起", 228., 35., 12., true, VIOLET);
+        self.txt(tr("收起", "Hide"), 228., 35., 12., true, VIOLET);
         let msg = match mood {
-            Mood::Idle if p.lively => "自在玩耍中",
-            Mood::Idle => "安静陪伴中",
-            Mood::Working => "正在敲键盘",
-            Mood::Thinking => "正在思考",
-            Mood::Approval => "等你确认",
-            Mood::Done => "本轮已结束",
-            Mood::Error => "请求遇到问题",
-            Mood::Unknown => "状态待确认",
-            Mood::Interrupted => "本轮已暂停",
+            Mood::Idle if p.lively => tr("自在玩耍中", "At play"),
+            Mood::Idle => tr("安静陪伴中", "Keeping you company"),
+            Mood::Working => tr("正在敲键盘", "Typing"),
+            Mood::Thinking => tr("正在思考", "Thinking"),
+            Mood::Approval => tr("等你确认", "Needs approval"),
+            Mood::Done => tr("本轮已结束", "Turn ended"),
+            Mood::Error => tr("请求遇到问题", "Request error"),
+            Mood::Unknown => tr("状态待确认", "Status unknown"),
+            Mood::Interrupted => tr("本轮已暂停", "Paused"),
         };
         self.txt(
             if task.is_empty() || task == "暂无任务" {
                 msg
             } else {
-                task
+                status(task)
             },
             106.,
             60.,
@@ -303,10 +330,13 @@ impl Sheet {
             235,
         );
         self.hit(1, [28., 95., 284., 98.], 17.);
-        let first = lines.first().map(String::as_str).unwrap_or("正在读取用量");
+        let first = lines
+            .first()
+            .map(String::as_str)
+            .unwrap_or(tr("正在读取用量", "Reading usage…"));
         let token = lines.get(1).map(String::as_str).unwrap_or("");
         let detail = lines.get(2).map(String::as_str).unwrap_or("");
-        self.txt(first, 44., 109., 12.5, true, FADE);
+        self.txt(&heading(first), 44., 109., 12.5, true, FADE);
         self.line(&[[284., 111.], [288., 115.], [284., 119.]], FADE, 1.5);
         match (meter(token), meter(detail)) {
             (Some((short, a, _)), Some((long, b, _))) => {
@@ -317,25 +347,44 @@ impl Sheet {
             (Some((label, pct, remaining)), _) | (None, Some((label, pct, remaining))) => {
                 self.ring(66., label, pct, true);
                 self.line(&[[177., 137.], [177., 173.]], 0xece7f6, 1.);
-                self.txt("距离重置", 195., 136., 12., false, FADE);
+                self.txt(tr("距离重置", "Resets in"), 195., 136., 12., false, FADE);
                 self.txt(&time_left(remaining), 195., 155., 14., true, DARK);
             }
             _ => {
-                self.txt(token, 44., 133., 17., true, VIOLET);
+                let mut text;
+                let shown = if english() && token.ends_with(" Token") {
+                    text = token.trim_end_matches(" Token").to_string();
+                    text.push_str(if text == "1" { " token" } else { " tokens" });
+                    text.as_str()
+                } else {
+                    token
+                };
+                self.txt(
+                    shown,
+                    44.,
+                    133.,
+                    if english() && shown.len() > 23 {
+                        13.
+                    } else {
+                        17.
+                    },
+                    true,
+                    VIOLET,
+                );
                 self.txt(detail, 44., 161., 12., false, FADE);
             }
         }
         for (i, (id, name)) in [
-            (101, "动作与陪伴"),
-            (102, "外观与大小"),
-            (103, "Codex 联动"),
-            (104, "桌面与常驻"),
+            (101, tr("动作与陪伴", "Activities")),
+            (102, tr("外观与大小", "Appearance")),
+            (103, tr("Codex 联动", "Codex")),
+            (104, tr("桌面与常驻", "Desktop")),
         ]
         .iter()
         .enumerate()
         {
-            let y = 222. + i as f32 * 41.;
-            self.hit(*id, [26., y - 19., 288., 38.], 11.);
+            let y = 213. + i as f32 * 35.;
+            self.hit(*id, [26., y - 17., 288., 34.], 11.);
             let c = [0xcf4d82, 0x8355c2, 0x526fbc, 0x905aa1][i];
             self.boxed(
                 [39., y - 13., 27., 27.],
@@ -374,9 +423,9 @@ impl Sheet {
             if i == 3 {
                 self.txt(
                     if p.topmost {
-                        "已置顶"
+                        tr("已置顶", "On top")
                     } else {
-                        "跟随窗口"
+                        tr("跟随窗口", "Normal")
                     },
                     217.,
                     y - 6.,
@@ -390,18 +439,60 @@ impl Sheet {
             }
             self.line(&[[284., y - 4.], [288., y], [284., y + 4.]], 0x9b91b1, 1.5);
         }
-        self.line(&[[38., 370.], [302., 370.]], 0xe4ddee, 1.);
+        self.boxed([30., 339., 280., 32.], 12., 0xebe6f9, 185);
+        for (i, (lang, caption)) in [
+            (Language::System, tr("跟随系统", "System")),
+            (Language::Zh, "简体中文"),
+            (Language::En, "English"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 33. + i as f32 * 92.;
+            let selected = p.language == *lang;
+            let id = 70 + i as u32;
+            let rect = [x, 342., 90., 26.];
+            if selected {
+                self.boxed(rect, 10., 0x8057c8, 255);
+            }
+            self.hit(id, rect, 10.);
+            let offset = match i {
+                2 => 24.,
+                0 if english() => 23.,
+                _ => 20.,
+            };
+            self.txt(
+                caption,
+                x + offset,
+                349.,
+                12.5,
+                true,
+                if selected && self.active != id {
+                    0xffffff
+                } else {
+                    DARK
+                },
+            );
+        }
+
         for (i, (id, title)) in [
-            (4, if p.mute { "已静音" } else { "有声音" }),
+            (
+                4,
+                if p.mute {
+                    tr("已静音", "Muted")
+                } else {
+                    tr("有声音", "Sound on")
+                },
+            ),
             (
                 5,
                 if p.locked {
-                    "已穿透"
+                    tr("已穿透", "Unlock")
                 } else {
-                    "鼠标穿透"
+                    tr("鼠标穿透", "Click-through")
                 },
             ),
-            (99, "退出"),
+            (99, tr("退出", "Quit")),
         ]
         .iter()
         .enumerate()
@@ -450,9 +541,15 @@ impl Sheet {
             }
             self.txt(
                 title,
-                x + if i == 2 { 37. } else { 31. },
+                x + if i == 2 {
+                    37.
+                } else if english() {
+                    26.
+                } else {
+                    31.
+                },
                 y - 6.,
-                12.5,
+                if english() { 11.5 } else { 12.5 },
                 true,
                 col,
             )
@@ -462,13 +559,29 @@ impl Sheet {
     fn page(&mut self, tab: u32, p: &Prefs, watch: bool) {
         match tab {
             101 => {
-                self.back("动作与陪伴", "自主活动不会打断正在进行的任务");
-                self.row(25, 98., "日常自主动作", Some(p.lively));
-                self.row(29, 136., "允许自主移动与飞行", Some(p.roam));
+                self.back(
+                    tr("动作与陪伴", "Activities"),
+                    tr(
+                        "自主活动不会打断正在进行的任务",
+                        "Idle play pauses during active tasks",
+                    ),
+                );
+                self.row(
+                    25,
+                    98.,
+                    tr("日常自主动作", "Idle animations"),
+                    Some(p.lively),
+                );
+                self.row(
+                    29,
+                    136.,
+                    tr("允许自主移动与飞行", "Roam and fly"),
+                    Some(p.roam),
+                );
                 self.boxed([35., 161., 270., 37.], 12., 0x815ccb, 255);
                 self.hit(3, [35., 161., 270., 37.], 12.);
                 self.txt(
-                    "播放一轮动作",
+                    tr("播放一轮动作", "Play all animations"),
                     125.,
                     172.,
                     15.,
@@ -476,25 +589,25 @@ impl Sheet {
                     if self.active == 3 { VIOLET } else { 0xffffff },
                 );
                 for (i, (id, s)) in [
-                    (49, "吹樱花"),
-                    (41, "飞一圈"),
-                    (42, "玩星星"),
-                    (48, "追蝴蝶"),
-                    (47, "跳一跳"),
-                    (44, "晃晃脚"),
-                    (46, "躲猫猫"),
-                    (37, "挥挥手"),
-                    (38, "抱尾巴"),
-                    (39, "伸懒腰"),
-                    (45, "打哈欠"),
-                    (40, "打瞌睡"),
-                    (36, "摸摸头"),
-                    (30, "想一想"),
-                    (31, "敲键盘"),
-                    (32, "捧星星"),
-                    (33, "庆祝啦"),
-                    (35, "拎起来"),
-                    (43, "比个心"),
+                    (49, tr("吹樱花", "Petals")),
+                    (41, tr("飞一圈", "Fly")),
+                    (42, tr("玩星星", "Star toss")),
+                    (48, tr("追蝴蝶", "Butterfly")),
+                    (47, tr("跳一跳", "Hop")),
+                    (44, tr("晃晃脚", "Swing")),
+                    (46, tr("躲猫猫", "Peekaboo")),
+                    (37, tr("挥挥手", "Wave")),
+                    (38, tr("抱尾巴", "Tail hug")),
+                    (39, tr("伸懒腰", "Stretch")),
+                    (45, tr("打哈欠", "Yawn")),
+                    (40, tr("打瞌睡", "Nap")),
+                    (36, tr("摸摸头", "Head pat")),
+                    (30, tr("想一想", "Think")),
+                    (31, tr("敲键盘", "Type")),
+                    (32, tr("捧星星", "Hold star")),
+                    (33, tr("庆祝啦", "Cheer")),
+                    (35, tr("拎起来", "Lift")),
+                    (43, tr("比个心", "Heart")),
                 ]
                 .iter()
                 .enumerate()
@@ -515,12 +628,22 @@ impl Sheet {
                         4.,
                         if i < 6 { 0xd9598f } else { 0x926ac8 },
                     );
-                    self.txt(s, x + 26., y + 7., 13.5, false, DARK);
+                    self.txt(
+                        s,
+                        x + if english() { 21. } else { 26. },
+                        y + 7.,
+                        if english() { 12. } else { 13.5 },
+                        false,
+                        DARK,
+                    );
                 }
             }
             102 => {
-                self.back("外观与大小", "调整桌面占用与互动方式");
-                self.txt("显示尺寸", 42., 94., 13., true, FADE);
+                self.back(
+                    tr("外观与大小", "Appearance"),
+                    tr("调整桌面占用与互动方式", "Size, theme and custom art"),
+                );
+                self.txt(tr("显示尺寸", "Size"), 42., 94., 13., true, FADE);
                 for (i, n) in SIZES.iter().enumerate() {
                     let x = 37. + i as f32 * 54.;
                     let selected = p.scale == *n;
@@ -544,26 +667,67 @@ impl Sheet {
                         },
                     )
                 }
-                self.row(6, 179., "靠边探头", Some(p.edge));
-                self.row(55, 217., "月夜模式", Some(p.night));
-                self.txt("龙娘皮肤", 42., 242., 13., true, FADE);
-                for (i, s) in ["月白樱花", "内置矢量版", "自定义皮肤"].iter().enumerate()
+                self.row(
+                    6,
+                    179.,
+                    tr("靠边探头", "Peek from screen edges"),
+                    Some(p.edge),
+                );
+                self.row(55, 217., tr("月夜模式", "Night mode"), Some(p.night));
+                self.txt(tr("龙娘皮肤", "Skin"), 42., 242., 13., true, FADE);
+                for (i, s) in [
+                    tr("月白樱花", "Moon blossom"),
+                    tr("内置矢量版", "Vector"),
+                    tr("自定义皮肤", "Custom"),
+                ]
+                .iter()
+                .enumerate()
                 {
                     self.row(20 + i as u32, 280. + i as f32 * 38., s, None);
                     if p.skin as usize == i {
-                        self.txt("使用中", 221., 274. + i as f32 * 38., 12., true, VIOLET)
+                        self.txt(
+                            tr("使用中", "Active"),
+                            221.,
+                            274. + i as f32 * 38.,
+                            12.,
+                            true,
+                            VIOLET,
+                        )
                     }
                 }
-                self.row(23, 395., "打开皮肤目录", None);
+                self.row(23, 395., tr("打开皮肤目录", "Open skin folder"), None);
             }
             104 => {
-                self.back("桌面与常驻", "收起后，左击托盘图标即可恢复");
-                self.row(50, 101., "保持窗口置顶", Some(p.topmost));
-                self.row(51, 141., "全屏时自动隐藏", Some(p.avoid_fullscreen));
-                self.row(52, 181., "节能动画", Some(p.eco));
+                self.back(
+                    tr("桌面与常驻", "Desktop"),
+                    tr(
+                        "收起后，左击托盘图标即可恢复",
+                        "Click the tray icon to bring me back",
+                    ),
+                );
+                self.row(
+                    50,
+                    101.,
+                    tr("保持窗口置顶", "Always on top"),
+                    Some(p.topmost),
+                );
+                self.row(
+                    51,
+                    141.,
+                    tr("全屏时自动隐藏", "Hide in full screen"),
+                    Some(p.avoid_fullscreen),
+                );
+                self.row(52, 181., tr("节能动画", "Save power"), Some(p.eco));
                 self.line(&[[39., 207.], [297., 207.]], 0xe6def4, 1.);
-                self.txt("角色不透明度", 44., 225., 14., true, DARK);
-                self.txt("靠近时恢复清晰", 205., 226., 11., false, FADE);
+                self.txt(tr("角色不透明度", "Opacity"), 44., 225., 14., true, DARK);
+                self.txt(
+                    tr("靠近时恢复清晰", "Full on hover"),
+                    205.,
+                    226.,
+                    11.,
+                    false,
+                    FADE,
+                );
                 for (i, level) in desktop::OPACITY.iter().enumerate() {
                     let id = 60 + i as u32;
                     let x = 38. + i as f32 * 67.;
@@ -585,22 +749,53 @@ impl Sheet {
                     );
                 }
                 self.line(&[[39., 311.], [297., 311.]], 0xe6def4, 1.);
-                self.row(7, 340., "回到主屏幕", None);
-                self.row(54, 383., "收进托盘", None);
+                self.row(7, 340., tr("回到主屏幕", "Return to main screen"), None);
+                self.row(54, 383., tr("收进托盘", "Hide in tray"), None);
             }
             _ => {
-                self.back("Codex 联动", "使用本机记录，无需再登录");
-                self.row(9, 98., "随 Codex 启动", Some(watch));
-                self.row(26, 136., "读取近期任务与用量", Some(p.local));
+                self.back(
+                    tr("Codex 联动", "Codex"),
+                    tr(
+                        "使用本机记录，无需再登录",
+                        "Uses local data · No extra sign-in",
+                    ),
+                );
+                self.row(
+                    9,
+                    98.,
+                    tr("随 Codex 启动", "Launch with Codex"),
+                    Some(watch),
+                );
+                self.row(
+                    26,
+                    136.,
+                    tr("读取近期任务与用量", "Read recent tasks and usage"),
+                    Some(p.local),
+                );
                 self.line(&[[39., 161.], [297., 161.]], 0xe6def4, 1.);
-                self.txt("头顶显示", 43., 174., 13., true, FADE);
-                self.row(27, 205., "剩余额度", Some(p.show_quota));
-                self.row(28, 243., "任务状态", Some(p.show_task));
-                self.row(53, 281., "多任务显示会话名", Some(p.show_names));
+                self.txt(tr("头顶显示", "Overhead badge"), 43., 174., 13., true, FADE);
+                self.row(
+                    27,
+                    205.,
+                    tr("剩余额度", "Remaining quota"),
+                    Some(p.show_quota),
+                );
+                self.row(28, 243., tr("任务状态", "Task status"), Some(p.show_task));
+                self.row(
+                    53,
+                    281.,
+                    tr("多任务显示会话名", "Show names for multiple tasks"),
+                    Some(p.show_names),
+                );
                 self.line(&[[39., 301.], [297., 301.]], 0xe6def4, 1.);
-                self.row(1, 322., "额度与 Token 用量", None);
-                self.row(2, 360., "刷新用量", None);
-                self.row(8, 398., "打开 Codex", None);
+                self.row(
+                    1,
+                    322.,
+                    tr("额度与 Token 用量", "Quota and token usage"),
+                    None,
+                );
+                self.row(2, 360., tr("刷新用量", "Refresh usage"), None);
+                self.row(8, 398., tr("打开 Codex", "Open Codex"), None);
             }
         }
     }
@@ -659,7 +854,7 @@ impl Popup {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 class,
-                windows_sys::w!("小珑 · 菜单"),
+                w(tr("小珑 · 菜单", "XiaoLong · Menu")).as_ptr(),
                 WS_POPUP,
                 0,
                 0,
@@ -812,6 +1007,13 @@ impl Popup {
             }
         }
     }
+    pub fn refresh_language(&mut self, snap: bridge::Snapshot) {
+        self.view = snap.lines;
+        self.task = snap.task;
+        unsafe {
+            SetWindowTextW(self.hwnd, w(tr("小珑 · 菜单", "XiaoLong · Menu")).as_ptr());
+        }
+    }
     pub fn redraw(&mut self, p: &Prefs) {
         if self.active {
             if p.eco {
@@ -926,7 +1128,7 @@ impl Popup {
                 self.draw(p);
                 None
             }
-            4 | 6 | 25..=29 | 50..=53 | 55 | 60..=63 => Some(action),
+            4 | 6 | 25..=29 | 50..=53 | 55 | 60..=63 | 70..=72 => Some(action),
             _ => {
                 self.hide();
                 Some(action)
@@ -974,6 +1176,10 @@ mod tests {
             m.message = WM_LBUTTONUP;
             popup.event(&m, p)
         };
+        for id in [72, 71, 70] {
+            assert_eq!(click(&mut popup, id, &p), Some(id));
+            assert!(popup.active);
+        }
         for _ in 0..3 {
             assert_eq!(click(&mut popup, 104, &p), None);
             assert_eq!(popup.tab, 104);
@@ -995,8 +1201,16 @@ mod tests {
     }
     #[test]
     fn no_overlapping_menu_rows() {
+        if std::env::var_os("XL_EN").is_some() {
+            Language::En.apply();
+        }
         let p = Prefs {
             night: std::env::var_os("XL_NIGHT").is_some(),
+            language: if english() {
+                Language::En
+            } else {
+                Language::Zh
+            },
             ..Prefs::default()
         };
         theme::set(p.night);

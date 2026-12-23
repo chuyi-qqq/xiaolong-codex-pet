@@ -13,6 +13,10 @@ use crate::{
     bridge::{self, Bridge, Mood},
     launch,
 };
+use crate::{
+    captions::{heading, status},
+    language::{english, tr, Language},
+};
 use menu::Popup;
 use panel::Panel;
 use serde::{Deserialize, Serialize};
@@ -54,7 +58,7 @@ fn message(s: &str, kind: u32) -> i32 {
         MessageBoxW(
             null_mut(),
             w(s).as_ptr(),
-            w("小珑 · GPT 龙娘").as_ptr(),
+            w(tr("小珑 · GPT 龙娘", "XiaoLong · Desktop pet")).as_ptr(),
             kind | MB_TOPMOST,
         )
     }
@@ -69,13 +73,21 @@ fn dir() -> Result<PathBuf, String> {
         let text = fs::read_to_string(&p).map_err(|e| e.to_string())?;
         let root = PathBuf::from(text.trim());
         if !local_dir(&root) || !root.is_dir() {
-            return Err("数据路径已失效。请检查 data-dir.txt。".into());
+            return Err(tr(
+                "数据路径已失效。请检查 data-dir.txt。",
+                "Data folder unavailable. Check data-dir.txt.",
+            )
+            .into());
         }
         Ok(root)
     } else {
         let data = base.with_file_name("data");
         if !local_dir(&data) {
-            return Err("请将小珑放在本地的独立目录。".into());
+            return Err(tr(
+                "请将小珑放在本地的独立目录。",
+                "Place XiaoLong in its own local folder.",
+            )
+            .into());
         }
         Ok(data)
     }
@@ -101,6 +113,7 @@ struct Prefs {
     avoid_fullscreen: bool,
     eco: bool,
     opacity: u8,
+    language: Language,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -122,6 +135,7 @@ impl Default for Prefs {
             avoid_fullscreen: true,
             eco: false,
             opacity: 100,
+            language: Language::System,
         }
     }
 }
@@ -144,10 +158,19 @@ fn load_prefs(root: &Path) -> Result<Prefs, String> {
         return Ok(Prefs::default());
     }
     if !regular(&f) || f.metadata().map_or(true, |m| m.len() > 8192) {
-        return Err("偏好设置路径不安全，已停止读取。".into());
+        return Err(tr(
+            "偏好设置路径不安全，已停止读取。",
+            "Unsafe settings path. Reading stopped.",
+        )
+        .into());
     }
-    let mut p: Prefs = serde_json::from_slice(&fs::read(f).map_err(|e| e.to_string())?)
-        .map_err(|_| "偏好设置无效，已保留原文件。")?;
+    let mut p: Prefs =
+        serde_json::from_slice(&fs::read(f).map_err(|e| e.to_string())?).map_err(|_| {
+            tr(
+                "偏好设置无效，已保留原文件。",
+                "Invalid settings. The original file was kept.",
+            )
+        })?;
     if !SIZES.contains(&p.scale) {
         p.scale = 208
     }
@@ -165,7 +188,11 @@ fn save(root: &Path, p: &Prefs) -> Result<(), String> {
     let widepath = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     if !regular(root) {
-        return Err("不能写入重定向的数据目录。".into());
+        return Err(tr(
+            "不能写入重定向的数据目录。",
+            "Cannot write to a redirected data folder.",
+        )
+        .into());
     }
     let dest = root.join("xiaolong.settings.json");
     let temp = root.join(format!("xiaolong.{}.new", std::process::id()));
@@ -183,7 +210,7 @@ fn save(root: &Path, p: &Prefs) -> Result<(), String> {
         )
     } == 0
     {
-        return Err("保存偏好设置失败。".into());
+        return Err(tr("保存偏好设置失败。", "Could not save settings.").into());
     }
     Ok(())
 }
@@ -278,7 +305,7 @@ fn create_window(pos: POINT) -> Result<HWND, String> {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            w("小珑 · GPT 龙娘").as_ptr(),
+            w(tr("小珑 · GPT 龙娘", "XiaoLong · Desktop pet")).as_ptr(),
             WS_POPUP,
             pos.x,
             pos.y,
@@ -311,7 +338,7 @@ impl Surface {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             if dc.is_null() {
-                return Err("不能创建绘图设备".into());
+                return Err(tr("不能创建绘图设备", "Could not create the drawing device.").into());
             }
             let n = n as i32;
             let height = height as i32;
@@ -331,7 +358,11 @@ impl Surface {
             let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut raw, null_mut(), 0);
             if bitmap.is_null() {
                 DeleteDC(dc);
-                return Err("不能创建透明画布".into());
+                return Err(tr(
+                    "不能创建透明画布",
+                    "Could not create the transparent canvas.",
+                )
+                .into());
             }
             let old = SelectObject(dc, bitmap);
             Ok(Self {
@@ -420,7 +451,15 @@ fn icon() -> HICON {
     }
 }
 fn tray(hwnd: HWND, icon: HICON, action: u32) -> bool {
-    tray_text(hwnd, icon, action, "小珑 · 左键查看用量，右键管理")
+    tray_text(
+        hwnd,
+        icon,
+        action,
+        tr(
+            "小珑 · 左键查看用量，右键管理",
+            "XiaoLong · Click for usage · Right-click for settings",
+        ),
+    )
 }
 fn tray_text(hwnd: HWND, icon: HICON, action: u32, tip: &str) -> bool {
     let mut data = NOTIFYICONDATAW {
@@ -460,28 +499,43 @@ fn toggle_pass(hwnd: HWND, pass: bool) {
 
 fn state(m: Mood) -> (Pose, &'static str) {
     match m {
-        Mood::Idle => (Pose::Idle, "我在呢。"),
-        Mood::Working => (Pose::Type, "敲敲敲，正在干活！"),
-        Mood::Thinking => (Pose::Think, "让我想想…"),
-        Mood::Approval => (Pose::Wait, "这一步，等你点头。"),
-        Mood::Done => (Pose::Cheer, "这一轮收好啦！"),
-        Mood::Interrupted => (Pose::Sad, "先停一下。"),
-        Mood::Error => (Pose::Sad, "这次请求遇到问题。"),
-        Mood::Unknown => (Pose::Think, "任务状态暂不可用。"),
+        Mood::Idle => (Pose::Idle, tr("我在呢。", "Right here!")),
+        Mood::Working => (Pose::Type, tr("敲敲敲，正在干活！", "Tap tap tap!")),
+        Mood::Thinking => (Pose::Think, tr("让我想想…", "Let me think…")),
+        Mood::Approval => (
+            Pose::Wait,
+            tr("这一步，等你点头。", "Your approval is needed in Codex."),
+        ),
+        Mood::Done => (Pose::Cheer, tr("这一轮收好啦！", "That's a wrap!")),
+        Mood::Interrupted => (Pose::Sad, tr("先停一下。", "Taking a break.")),
+        Mood::Error => (
+            Pose::Sad,
+            tr("这次请求遇到问题。", "This request hit a snag."),
+        ),
+        Mood::Unknown => (
+            Pose::Think,
+            tr("任务状态暂不可用。", "Task status unavailable."),
+        ),
     }
 }
 fn ask_watch() {
     let enabled = launch::login_watch_enabled();
     let verb = if enabled {
-        "停用并移除"
+        tr("停用并移除", "Remove")
     } else {
-        "启用并新增"
+        tr("启用并新增", "Add")
     };
     let Ok(command) = launch::login_watch_command() else {
-        report("当前程序路径无法注册启动项。".into());
+        report(
+            tr(
+                "当前程序路径无法注册启动项。",
+                "Cannot register startup from this location.",
+            )
+            .into(),
+        );
         return;
     };
-    let body=format!("是否{verb}小珑的登录启动项？\n\n登录 Windows 时只启动轻量监听器。检测到 Codex 桌面主窗口后，才会显示小珑。\n不修改 Codex 或 hooks.json。\n\nHKCU\\{}\n{} = {}\n\n可在此菜单随时撤销。",launch::LOGIN_RUN_KEY,launch::LOGIN_RUN_VALUE,command);
+    let body=tr_format!("是否{verb}小珑的登录启动项？\n\n登录 Windows 时只启动轻量监听器。检测到 Codex 桌面主窗口后，才会显示小珑。\n不修改 Codex 或 hooks.json。\n\nHKCU\\{}\n{} = {}\n\n可在此菜单随时撤销。", "{verb} XiaoLong's sign-in entry?\n\nA small watcher starts at Windows sign-in. XiaoLong appears when the main Codex desktop window opens.\nCodex and hooks.json stay unchanged.\n\nHKCU\\{}\n{} = {}\n\nYou can reverse this here at any time.",launch::LOGIN_RUN_KEY,launch::LOGIN_RUN_VALUE,command);
     if message(&body, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
         if let Err(e) = launch::set_login_watch(!enabled) {
             report(e)
@@ -647,13 +701,17 @@ impl Scene {
         self.badge.hide();
         let snap = self.bridge.snapshot();
         let title = if self.refresh_until.is_some_and(|end| Instant::now() < end) {
-            "小珑 · 刷新本地记录…".into()
+            tr("小珑 · 刷新本地记录…", "Refreshing local data…").into()
         } else if snap.active > 1 {
-            format!("小珑 · {} 个活跃任务", snap.active)
+            tr_format!(
+                "小珑 · {} 个活跃任务",
+                "XiaoLong · {} active tasks",
+                snap.active
+            )
         } else if snap.task.is_empty() || snap.task == "暂无任务" {
-            "小珑 · 额度与用量".into()
+            tr("小珑 · 额度与用量", "XiaoLong · Usage").into()
         } else {
-            format!("小珑 · {}", snap.task)
+            tr_format!("小珑 · {}", "XiaoLong · {}", status(&snap.task))
         };
         let u = snap.usage;
         if self.card.is_some() && !self.panel.moving() {
@@ -745,7 +803,10 @@ impl Scene {
                     self.persist();
                 }
             } else {
-                self.tip("皮肤未通过校验，已保留原画。");
+                self.tip(tr(
+                    "皮肤未通过校验，已保留原画。",
+                    "Invalid skin. Keeping the current one.",
+                ));
             }
         }
     }
@@ -844,7 +905,7 @@ impl Scene {
             ) {
                 if self.card.is_none() && !self.popup.is_open() {
                     self.tip(if mood == Mood::Done && snap.task == "任务已完成" {
-                        "任务已完成"
+                        status(&snap.task)
                     } else {
                         state(mood).1
                     })
@@ -894,27 +955,27 @@ impl Scene {
                 if self.last_demo != Some(p) {
                     self.last_demo = Some(p);
                     let title = match p {
-                        Pose::Idle => "演示 · 待机",
-                        Pose::Think => "演示 · 思考",
-                        Pose::Type => "演示 · 敲键盘",
-                        Pose::Wait => "演示 · 等你确认",
-                        Pose::Cheer => "演示 · 这轮完成啦",
-                        Pose::Drag => "演示 · 被拎起来啦",
-                        Pose::Land => "演示 · 落地",
-                        Pose::Wave => "演示 · 挥挥手",
-                        Pose::Hug => "演示 · 抱尾巴",
-                        Pose::Nap => "演示 · 打个盹",
-                        Pose::Stretch => "演示 · 伸懒腰",
-                        Pose::Fly => "演示 · 飞一圈",
-                        Pose::Toss => "演示 · 玩星星",
-                        Pose::Chase => "演示 · 追蝴蝶",
-                        Pose::Blossom => "演示 · 吹樱花",
-                        Pose::Heart => "演示 · 比个心",
-                        Pose::Sway => "演示 · 晃晃脚",
-                        Pose::Drowse => "演示 · 打哈欠",
-                        Pose::Peek => "演示 · 躲猫猫",
-                        Pose::Hop => "演示 · 跳一跳",
-                        _ => "演示 · 摸摸头",
+                        Pose::Idle => tr("演示 · 待机", "Demo · Idle"),
+                        Pose::Think => tr("演示 · 思考", "Demo · Thinking"),
+                        Pose::Type => tr("演示 · 敲键盘", "Demo · Typing"),
+                        Pose::Wait => tr("演示 · 等你确认", "Demo · Waiting for approval"),
+                        Pose::Cheer => tr("演示 · 这轮完成啦", "Demo · Celebrating"),
+                        Pose::Drag => tr("演示 · 被拎起来啦", "Demo · Picked up"),
+                        Pose::Land => tr("演示 · 落地", "Demo · Landing"),
+                        Pose::Wave => tr("演示 · 挥挥手", "Demo · Waving"),
+                        Pose::Hug => tr("演示 · 抱尾巴", "Demo · Tail hug"),
+                        Pose::Nap => tr("演示 · 打个盹", "Demo · Napping"),
+                        Pose::Stretch => tr("演示 · 伸懒腰", "Demo · Stretching"),
+                        Pose::Fly => tr("演示 · 飞一圈", "Demo · Flying"),
+                        Pose::Toss => tr("演示 · 玩星星", "Demo · Star toss"),
+                        Pose::Chase => tr("演示 · 追蝴蝶", "Demo · Chasing a butterfly"),
+                        Pose::Blossom => tr("演示 · 吹樱花", "Demo · Blowing petals"),
+                        Pose::Heart => tr("演示 · 比个心", "Demo · Heart"),
+                        Pose::Sway => tr("演示 · 晃晃脚", "Demo · Swinging feet"),
+                        Pose::Drowse => tr("演示 · 打哈欠", "Demo · Yawning"),
+                        Pose::Peek => tr("演示 · 躲猫猫", "Demo · Peekaboo"),
+                        Pose::Hop => tr("演示 · 跳一跳", "Demo · Hopping"),
+                        _ => tr("演示 · 摸摸头", "Demo · Head pat"),
                     };
                     if self.card.is_none() && !self.popup.is_open() {
                         self.tip(title)
@@ -1103,16 +1164,25 @@ impl Scene {
             }
             5 => {
                 if !self.in_tray && !self.prefs.locked {
-                    report("托盘尚不可用，请稍后再锁定。".into());
+                    report(
+                        tr(
+                            "托盘尚不可用，请稍后再锁定。",
+                            "The tray is unavailable. Try again later.",
+                        )
+                        .into(),
+                    );
                     return;
                 }
                 self.prefs.locked = !self.prefs.locked;
                 self.sync_pass();
                 self.persist();
                 self.tip(if self.prefs.locked {
-                    "已穿透 · 右击托盘图标可解锁"
+                    tr(
+                        "已穿透 · 右击托盘图标可解锁",
+                        "Click-through on · Right-click the tray to unlock",
+                    )
                 } else {
-                    "我回来啦！"
+                    tr("我回来啦！", "I'm back!")
                 });
             }
             6 => {
@@ -1139,7 +1209,10 @@ impl Scene {
             }
             20..=22 => {
                 if id == 22 && !self.dir.join("skin/idle.png").is_file() {
-                    self.tip("请先放入透明的 idle.png");
+                    self.tip(tr(
+                        "请先放入透明的 idle.png",
+                        "Add a transparent idle.png first.",
+                    ));
                     return;
                 }
                 self.prefs.skin = (id - 20) as u8;
@@ -1184,9 +1257,9 @@ impl Scene {
                 self.anim = None;
                 self.persist();
                 self.tip(if self.prefs.lively {
-                    "我自己玩一会儿。"
+                    tr("我自己玩一会儿。", "Time to play!")
                 } else {
-                    "安静陪着你。"
+                    tr("安静陪着你。", "I'll keep you company.")
                 });
             }
             26 => {
@@ -1194,9 +1267,9 @@ impl Scene {
                 self.bridge.set_local_source(self.prefs.local);
                 self.persist();
                 self.tip(if self.prefs.local {
-                    "已开启近期用量快照"
+                    tr("已开启近期用量快照", "Local usage enabled")
                 } else {
-                    "已关闭近期用量快照"
+                    tr("已关闭近期用量快照", "Local usage disabled")
                 });
             }
             49 => self.short_action(Pose::Blossom, art::BLOSSOM_MS),
@@ -1253,7 +1326,26 @@ impl Scene {
                     self.resident.put_away();
                     self.suspend();
                 } else {
-                    self.tip("托盘暂不可用，已保留桌宠");
+                    self.tip(tr(
+                        "托盘暂不可用，已保留桌宠",
+                        "Tray unavailable. I'll stay here.",
+                    ));
+                }
+            }
+            70..=72 => {
+                let lang = [Language::System, Language::Zh, Language::En][(id - 70) as usize];
+                if self.prefs.language != lang {
+                    self.prefs.language = lang;
+                    lang.apply();
+                    self.badge.hide();
+                    self.popup.refresh_language(self.bridge.snapshot());
+                    unsafe {
+                        SetWindowTextW(
+                            self.hwnd,
+                            w(tr("小珑 · GPT 龙娘", "XiaoLong · Desktop pet")).as_ptr(),
+                        );
+                    }
+                    self.persist();
                 }
             }
             60..=63 => {
@@ -1340,11 +1432,18 @@ impl Scene {
             self.apply_topmost();
             self.draw(Pose::Idle, 0);
             if !self.surface.display(self.hwnd, self.pos) {
-                return Err("无法显示透明窗口。".into());
+                return Err(tr(
+                    "无法显示透明窗口。",
+                    "Cannot display the transparent window.",
+                )
+                .into());
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             if self.demo.is_none() {
-                self.tip("左击状态栏看用量 · 右击设置")
+                self.tip(tr(
+                    "左击状态栏看用量 · 右击设置",
+                    "Click the badge for usage · Right-click for settings",
+                ))
             }
             SetTimer(self.hwnd, 1, 40, None);
             let mut msg = MSG::default();
@@ -1498,6 +1597,7 @@ impl Scene {
 fn show(root: PathBuf, demo: bool) -> Result<(), String> {
     unsafe {
         let mut prefs = load_prefs(&root)?;
+        prefs.language.apply();
         theme::set(prefs.night);
         let home = screen(POINT::default());
         let provisional = physical(prefs.scale, GetDpiForSystem()) as i32;
@@ -1632,7 +1732,7 @@ fn check_render(root: PathBuf) -> Result<(), String> {
         note.show(
             rect,
             96,
-            "小珑 · 额度与用量",
+            tr("小珑 · 额度与用量", "XiaoLong · Usage"),
             &[
                 "本地估算 · 测试".into(),
                 "暂无用量数据".into(),
@@ -1713,13 +1813,17 @@ fn start() -> Result<(), String> {
             }
         }
         "" | "--followed" | "--demo" => {}
-        _ => return Err("未知启动参数".into()),
+        _ => return Err(tr("未知启动参数", "Unknown startup option.").into()),
     }
     let demo = arg == "--demo";
     unsafe {
         let guard = CreateMutexW(null(), 0, w(r"Local\Xiaolong.Desktop.2026.V1").as_ptr());
         if guard.is_null() {
-            return Err("桌宠单实例检查失败。".into());
+            return Err(tr(
+                "桌宠单实例检查失败。",
+                "Could not check for another instance.",
+            )
+            .into());
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if arg != "--followed" {
@@ -1737,6 +1841,7 @@ fn start() -> Result<(), String> {
     }
 }
 pub fn run() {
+    Language::System.apply();
     if let Err(e) = start() {
         report(e)
     }
@@ -1800,6 +1905,19 @@ mod tests {
             serde_json::from_str(r#"{"scale":168,"local":false,"pos":[-200,150]}"#).unwrap();
         assert!(prefs.roam && prefs.show_quota && prefs.show_task);
         assert!(!prefs.local);
+        assert_eq!(prefs.language, Language::System);
+        for lang in [Language::En, Language::Zh, Language::System] {
+            let p = Prefs {
+                language: lang,
+                ..prefs
+            };
+            let data = serde_json::to_vec(&p).unwrap();
+            let saved: Prefs = serde_json::from_slice(&data).unwrap();
+            assert_eq!(
+                (saved.language, saved.pos, saved.local),
+                (lang, Some((-200, 150)), false)
+            );
+        }
     }
     #[test]
     fn flight_stays_on_screen_and_returns_after_interrupt() {

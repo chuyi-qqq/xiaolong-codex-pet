@@ -1,5 +1,9 @@
 use super::{motion, theme};
 use crate::bridge::TaskRow;
+use crate::{
+    captions::{heading, status as status_text},
+    language::{english, tr},
+};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
@@ -546,12 +550,13 @@ struct Meter<'a> {
 impl Meter<'_> {
     fn label(&self) -> &str {
         match self.window {
-            "7 天" | "7天" | "周" => "周额度",
+            "7 天" | "7天" | "周" => tr("周额度", "Weekly"),
+            "5 小时" | "5小时" => tr("5 小时", "5h"),
             other => other,
         }
     }
     fn accent(&self) -> Ink {
-        if self.label() == "周额度" {
+        if matches!(self.window, "7 天" | "7天" | "周") {
             ROSE
         } else {
             LILAC
@@ -566,6 +571,14 @@ fn reset(s: &str) -> Option<String> {
     let sec = p.next()?.parse::<u8>().ok()?;
     if m > 59 || sec > 59 || p.next().is_some() {
         return None;
+    }
+    if english() {
+        let days = if h < 24 {
+            String::new()
+        } else {
+            format!("{}d ", h / 24)
+        };
+        return Some(format!("Resets in {days}{:02}:{m:02}:{sec:02}", h % 24));
     }
     let days = match h / 24 {
         0 => String::new(),
@@ -586,7 +599,7 @@ fn meter(line: &str) -> Option<Meter<'_>> {
     let status = remaining
         .split_once('·')
         .and_then(|(_, time)| reset(time.trim()))
-        .unwrap_or_else(|| "重置时间未知".into());
+        .unwrap_or_else(|| tr("重置时间未知", "Reset time unknown").into());
     Some(Meter {
         window,
         percent,
@@ -613,7 +626,7 @@ impl<'a> View<'a> {
                 .take(2)
                 .collect::<Vec<_>>();
             return if meters.is_empty() {
-                Self::Waiting("暂无用量记录")
+                Self::Waiting(tr("暂无用量记录", "No usage yet"))
             } else {
                 Self::Limits(meters)
             };
@@ -627,7 +640,7 @@ impl<'a> View<'a> {
             }
         }
         Self::Waiting(if second.is_empty() {
-            "等待用量记录"
+            tr("等待用量记录", "Waiting for usage")
         } else {
             second
         })
@@ -681,7 +694,11 @@ impl Label {
                 0,
                 ANTIALIASED_QUALITY as u32,
                 0,
-                windows_sys::w!("Microsoft YaHei UI"),
+                if english() {
+                    windows_sys::w!("Segoe UI")
+                } else {
+                    windows_sys::w!("Microsoft YaHei UI")
+                },
             )
         };
         Self {
@@ -845,25 +862,34 @@ fn card_content(
         labels.push(tip);
         w
     } else {
-        labels.push(make(title, [70, 40, 286, 13], 17, true, INK));
+        labels.push(make(
+            title,
+            [70, 40, 286, 13],
+            if english() { 16 } else { 17 },
+            true,
+            INK,
+        ));
         let source = match usage {
             Some(totals) if !matches!(view, View::Limits(_)) => {
                 if totals.iter().any(Option::is_some) {
-                    "未获取额度 · 仅显示本地用量"
+                    tr(
+                        "未获取额度 · 仅显示本地用量",
+                        "Quota unavailable · local usage only",
+                    )
                 } else {
-                    "暂无额度与用量记录"
+                    tr("暂无额度与用量记录", "No quota or usage yet")
                 }
             }
             _ => lines.first().map(String::as_str).unwrap_or(""),
         };
-        labels.push(make(source, [70, 62, 302, 10], 13, false, DETAIL));
+        labels.push(make(&heading(source), [70, 62, 302, 10], 13, false, DETAIL));
         match &view {
             View::Limits(meters) if meters.len() == 1 => {
                 let m = &meters[0];
                 labels.push(make(m.label(), [35, 107, 171, 15], 18, true, INK));
                 labels.push(
                     make(
-                        &format!("剩余 {}%", m.percent),
+                        &tr_format!("剩余 {}%", "{}% left", m.percent),
                         [171, 106, 317, 17],
                         23,
                         true,
@@ -878,14 +904,22 @@ fn card_content(
                     let y = 105 + i as i32 * 55;
                     labels.push(make(m.label(), [35, y, 96, 13], 15, true, INK));
                     labels.push(make(
-                        &format!("余 {}%", m.percent),
+                        &tr_format!("余 {}%", "{}% left", m.percent),
                         [98, y, 173, 13],
                         15,
                         true,
                         m.accent(),
                     ));
-                    labels
-                        .push(make(&m.status, [173, y, 317, 13], 13, false, DETAIL).align_right());
+                    labels.push(
+                        make(
+                            &m.status,
+                            [173, y, 317, 13],
+                            if english() { 12 } else { 13 },
+                            false,
+                            DETAIL,
+                        )
+                        .align_right(),
+                    );
                 }
             }
             _ if usage.is_some() => {}
@@ -909,17 +943,24 @@ fn card_content(
                     .get(2)
                     .map(String::as_str)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("等待 Codex 更新本机记录");
+                    .unwrap_or(tr(
+                        "等待 Codex 更新本机记录",
+                        "Waiting for local data from Codex",
+                    ));
                 labels.push(make(hint, [54, 154, 320, 12], 14, false, DETAIL));
             }
             View::Tip => unreachable!(),
         }
         if let Some((source, count)) = summary {
             let y = view.height() + 8;
-            let (origin, end, fontsize) = match count.len() {
-                0..=18 => (format!("本地估算 · {source}"), 179, 14),
-                19..=23 => (format!("本地估算 · {source}"), 179, 12),
-                _ => ("本地估算".to_owned(), 122, 11),
+            let (origin, end, fontsize) = if english() {
+                ("Local estimate".to_owned(), 157, 12)
+            } else {
+                match count.len() {
+                    0..=18 => (format!("本地估算 · {source}"), 179, 14),
+                    19..=23 => (format!("本地估算 · {source}"), 179, 12),
+                    _ => (tr("本地估算", "Local estimate").to_owned(), 122, 11),
+                }
             };
             labels.push(make(&origin, [60, y, end, 12], 13, false, DETAIL));
             labels.push(make(count, [end, y, 317, 13], fontsize, true, LILAC).align_right());
@@ -932,16 +973,35 @@ fn card_content(
     if let Some(usage) = usage {
         if !tasks.is_empty() {
             let top = view.detail_top();
-            labels.push(make("活跃会话", [37, top + 15, 170, 11], 12, true, DETAIL));
-            labels.push(make("状态", [185, top + 15, 227, 11], 12, false, DETAIL));
+            labels.push(make(
+                tr("活跃会话", "Active sessions"),
+                [37, top + 15, 170, 11],
+                12,
+                true,
+                DETAIL,
+            ));
+            labels.push(make(
+                tr("状态", "Status"),
+                [185, top + 15, 227, 11],
+                12,
+                false,
+                DETAIL,
+            ));
             labels.push(
-                make("任务 Token", [234, top + 15, 316, 11], 12, false, DETAIL).align_right(),
+                make(
+                    tr("任务 Token", "Task tokens"),
+                    [234, top + 15, 316, 11],
+                    12,
+                    false,
+                    DETAIL,
+                )
+                .align_right(),
             );
             for (i, r) in tasks.iter().enumerate() {
                 let y = top + 41 + i as i32 * 26;
                 labels.push(make(&r.name, [40, y, 174, 11], 13, true, INK));
                 labels.push(make(
-                    r.state,
+                    status_text(r.state),
                     [180, y, 228, 11],
                     12,
                     false,
@@ -967,17 +1027,29 @@ fn card_content(
         let y = view.detail_top() + offset + 310;
         labels.push(make(
             if pinned {
-                "取消固定"
+                tr("取消固定", "Unpin")
             } else {
-                "固定卡片"
+                tr("固定卡片", "Pin card")
             },
             [67, y, 144, 12],
             13,
             true,
             if pinned { [255, 255, 255] } else { LILAC },
         ));
-        labels.push(make("刷新", [186, y, 229, 12], 13, true, LILAC));
-        labels.push(make("收起", [273, y, 315, 12], 13, true, DETAIL));
+        labels.push(make(
+            tr("刷新", "Refresh"),
+            [185, y, 235, 12],
+            if english() { 12 } else { 13 },
+            true,
+            LILAC,
+        ));
+        labels.push(make(
+            tr("收起", "Close"),
+            [273, y, 315, 12],
+            13,
+            true,
+            DETAIL,
+        ));
     }
     let background = chrome(
         width as u32,
@@ -1006,6 +1078,9 @@ fn number(value: Option<u64>, capacity: usize) -> String {
     if grouped.len() <= capacity {
         return grouped;
     }
+    if english() {
+        return compact_english(value);
+    }
     let (divisor, unit) = match value {
         0..100_000_000 => (1e4, "万"),
         100_000_000..1_000_000_000_000 => (1e8, "亿"),
@@ -1028,8 +1103,8 @@ fn hit_ratio(input: Option<u64>, cached: Option<u64>) -> String {
 fn token_rate(amount: Option<u64>) -> String {
     match amount {
         None => "—".into(),
-        Some(1..=2) => "<0.1 Token/s".into(),
-        Some(n) => format!("{:.1} Token/s", n as f64 / 60.0),
+        Some(1..=2) => tr("<0.1 Token/s", "<0.1 tokens/s").into(),
+        Some(n) => tr_format!("{:.1} Token/s", "{:.1} tokens/s", n as f64 / 60.0),
     }
 }
 
@@ -1046,27 +1121,46 @@ fn usage_labels(
     };
     let [week, turn, session, last, input, cached, output, reasoning, recent] = usage;
     let empty = usage.iter().all(Option::is_none);
-    labels.push(make("Token 用量", 58, 20, 202, 16, true, INK));
-    labels.push(make("本地估算", 230, 20, 317, 12, false, DETAIL).align_right());
+    labels.push(make(
+        tr("Token 用量", "Token usage"),
+        58,
+        20,
+        202,
+        16,
+        true,
+        INK,
+    ));
+    labels.push(
+        make(
+            tr("本地估算", "Local estimate"),
+            230,
+            20,
+            317,
+            12,
+            false,
+            DETAIL,
+        )
+        .align_right(),
+    );
     for (x, label, value, ink) in [
-        (35, "本周", week, LILAC),
+        (35, tr("本周", "This week"), week, LILAC),
         (
             181,
             if multi {
-                "活跃合计"
+                tr("活跃合计", "All active")
             } else {
-                "当前任务"
+                tr("当前任务", "This task")
             },
             turn,
             ROSE,
         ),
     ] {
         labels.push(make(label, x + 10, 56, x + 78, 13, true, ink));
-        let hint = match (label, value) {
-            ("活跃合计", None) => "记录不全",
-            (_, None) => "暂无",
-            ("本周", _) => "部分记录",
-            _ => "已观测",
+        let hint = match (x, multi, value) {
+            (181, true, None) => tr("记录不全", "Partial"),
+            (_, _, None) => tr("暂无", "No data"),
+            (35, _, _) => tr("部分记录", "Partial"),
+            _ => tr("已观测", "Tracked"),
         };
         labels.push(make(hint, x + 73, 56, x + 125, 11, false, ink).align_right());
         let n = number(value, 15);
@@ -1078,11 +1172,14 @@ fn usage_labels(
         labels.push(make(&n, x + 10, 81, x + 131, size, true, INK));
     }
     let origin = if runtime {
-        "本次运行累计"
+        tr("本次运行累计", "This run")
     } else {
-        "最近会话累计"
+        tr("最近会话累计", "Latest session")
     };
-    for (label, y, value) in [(origin, 119, session), ("最近一次请求", 153, last)] {
+    for (label, y, value) in [
+        (origin, 119, session),
+        (tr("最近一次请求", "Last request"), 153, last),
+    ] {
         let n = number(value, 26);
         let size = match n.len() {
             0..=16 => 16,
@@ -1095,25 +1192,73 @@ fn usage_labels(
     for (x, label, total, part, sub, ink) in [
         (
             35,
-            "输入",
+            tr("输入", "Input"),
             input,
-            "缓存命中率",
+            tr("缓存命中率", "Cache hit"),
             hit_ratio(input, cached),
             LILAC,
         ),
-        (181, "输出", output, "推理", number(reasoning, 10), ROSE),
+        (
+            181,
+            tr("输出", "Output"),
+            output,
+            tr("推理", "Reasoning"),
+            number(reasoning, 10),
+            ROSE,
+        ),
     ] {
-        labels.push(make(label, x + 12, 193, x + 48, 14, true, ink));
-        labels.push(make(&number(total, 10), x + 48, 193, x + 136, 14, true, ink).align_right());
-        labels.push(make(part, x + 12, 217, x + 75, 12, false, DETAIL));
+        labels.push(make(
+            label,
+            x + 12,
+            193,
+            x + if english() { 62 } else { 48 },
+            if english() { 13 } else { 14 },
+            true,
+            ink,
+        ));
+        labels.push(
+            make(
+                &number(total, 10),
+                x + if english() { 62 } else { 48 },
+                193,
+                x + 136,
+                if english() { 12 } else { 14 },
+                true,
+                ink,
+            )
+            .align_right(),
+        );
+        labels.push(make(
+            part,
+            x + 12,
+            217,
+            x + 75,
+            if english() { 11 } else { 12 },
+            false,
+            DETAIL,
+        ));
         labels.push(make(&sub, x + 75, 217, x + 136, 12, false, DETAIL).align_right());
     }
-    labels.push(make("近 60 秒平均输出", 58, 246, 197, 13, true, INK));
+    labels.push(make(
+        tr("近 60 秒平均输出", "Avg. output · 60s"),
+        58,
+        246,
+        197,
+        13,
+        true,
+        INK,
+    ));
     labels.push(make(&token_rate(recent), 196, 246, 317, 14, true, LILAC).align_right());
     let hint = if empty {
-        "完成一次 Codex 请求后，再来查看用量"
+        tr(
+            "完成一次 Codex 请求后，再来查看用量",
+            "Usage appears after a Codex request",
+        )
     } else {
-        "仅统计主任务输出，含推理与等待时间"
+        tr(
+            "仅统计主任务输出，含推理与等待时间",
+            "Main tasks only. Includes reasoning and waits.",
+        )
     };
     labels.push(make(hint, 54, 275, 321, 12, false, DETAIL));
 }
@@ -1228,11 +1373,29 @@ impl Mark {
     }
 }
 
+fn compact_english(value: u64) -> String {
+    let mut n = value as f64;
+    for suffix in ["", "K", "M", "B", "T", "Q", "Qi"] {
+        if n < 999.95 {
+            return if suffix.is_empty() {
+                value.to_string()
+            } else {
+                format!("{n:.1}{suffix}")
+            };
+        }
+        n /= 1000.;
+    }
+    value.to_string()
+}
+
 fn token_caption(text: &str) -> String {
     let compact = text.trim_end_matches(" Token").replace(',', "");
     let Ok(value) = compact.parse::<u64>() else {
-        return "本地估算".into();
+        return tr("本地估算", "Local estimate").into();
     };
+    if english() {
+        return format!("Est. {} tokens", compact_english(value));
+    }
     let amount = match value {
         0..=9999 => value.to_string(),
         10000..=99999999 => format!("{:.1}万", value as f64 / 10000.),
@@ -1244,7 +1407,7 @@ fn token_caption(text: &str) -> String {
 fn badge_parts(task: &str, lines: &[String]) -> Vec<(Mark, String)> {
     let mut items = Vec::with_capacity(3);
     if !task.is_empty() {
-        items.push((Mark::task(task), task.to_owned()));
+        items.push((Mark::task(task), status_text(task).to_owned()));
     }
     match View::read(lines) {
         View::Tip => (),
@@ -1258,14 +1421,18 @@ fn badge_parts(task: &str, lines: &[String]) -> Vec<(Mark, String)> {
                     mark,
                     format!(
                         "{} {}%",
-                        m.label().trim_end_matches("额度").replace(' ', ""),
+                        if english() && m.accent() == ROSE {
+                            "Week".to_owned()
+                        } else {
+                            m.label().trim_end_matches("额度").replace(' ', "")
+                        },
                         m.percent
                     ),
                 ));
             }
         }
         View::Tokens(text) => items.push((Mark::Local, token_caption(text))),
-        View::Waiting(_) => items.push((Mark::Missing, "暂无用量".into())),
+        View::Waiting(_) => items.push((Mark::Missing, tr("暂无用量", "No usage").into())),
     }
     items
 }
@@ -1343,7 +1510,13 @@ fn render_roster(dpi: u32, work_width: i32, tasks: &[TaskRow], lines: &[String])
             &rounded(178., y as f32 - 9.5, 49., 19., 9.5)?,
             &solid(tint, 255),
         );
-        labels.push(label(row.state, [185, y, 225, 10], 11, true, ink));
+        labels.push(label(
+            status_text(row.state),
+            [183, y, 225, 10],
+            if english() { 10 } else { 11 },
+            true,
+            ink,
+        ));
     }
     if !limits.is_empty() {
         let y = height - 27;
@@ -1358,7 +1531,11 @@ fn render_roster(dpi: u32, work_width: i32, tasks: &[TaskRow], lines: &[String])
         for (i, (mark, caption)) in limits.iter().enumerate() {
             let x = if single {
                 if matches!(mark, Mark::Quota { .. }) {
-                    153
+                    if english() {
+                        140
+                    } else {
+                        153
+                    }
                 } else {
                     87
                 }
@@ -2111,22 +2288,89 @@ mod tests {
         assert_eq!(token_rate(Some(2400)), "40.0 Token/s");
     }
     #[test]
+    fn language_switch_preserves_badge_meaning_and_fits_usage_labels() {
+        use crate::language::Language;
+        let weekly: [String; 2] = [
+            "Codex 快照 · 12 分钟前".into(),
+            "7 天 余 51% · 74:59:10".into(),
+        ];
+        Language::En.apply();
+        assert_eq!(heading(&weekly[0]), "Codex snapshot · 12 min ago");
+        assert_eq!(
+            badge_parts("等待确认", &weekly),
+            [
+                (Mark::Review, "Needs approval".into()),
+                (
+                    Mark::Quota {
+                        value: 51,
+                        weekly: true
+                    },
+                    "Week 51%".into()
+                )
+            ]
+        );
+        assert_eq!(reset("74:59:10").unwrap(), "Resets in 3d 02:59:10");
+        assert_eq!(token_caption("12,300,000 Token"), "Est. 12.3M tokens");
+        assert_eq!(token_rate(Some(1200)), "20.0 tokens/s");
+        let mut both = weekly.to_vec();
+        both.insert(1, "5 小时 余 100% · 5:00:00".into());
+        assert_eq!(badge_parts("", &both)[0].1, "5h 100%");
+        for dpi in [96, 120, 144, 192] {
+            assert!(render_card(
+                dpi,
+                1920,
+                "XiaoLong · Working",
+                &both,
+                Some([Some(1); 9]),
+                false,
+                false
+            )
+            .is_some());
+        }
+        for multi in [false, true] {
+            for usage in [[None; 9], [Some(123_456); 9]] {
+                let mut labels = Vec::new();
+                usage_labels(&mut labels, 3., 180, usage, false, multi);
+                for label in labels {
+                    let text = String::from_utf16_lossy(&label.value);
+                    assert!(
+                        text.chars()
+                            .all(|c| !('\u{4e00}'..='\u{9fff}').contains(&c)),
+                        "{text}"
+                    );
+                    assert!(
+                        label.width() <= label.rect.right - label.rect.left,
+                        "clipped {text}"
+                    );
+                }
+            }
+        }
+        Language::Zh.apply();
+        assert_eq!(
+            badge_parts("等待确认", &weekly)[0],
+            (Mark::Review, "等待确认".into())
+        );
+    }
+    #[test]
     fn task_panel_previews() {
+        if std::env::var_os("XL_EN").is_some() {
+            crate::language::Language::En.apply();
+        }
         theme::set(std::env::var_os("XL_NIGHT").is_some());
         let lines = ["Codex 快照 · 刚刚".into(), "7 天 余 75% · 48:30:00".into()];
         let tasks = vec![
             TaskRow {
-                name: "绘制月球地图".into(),
+                name: tr("绘制月球地图", "Map the Moon").into(),
                 state: "等确认",
                 tokens: Some(12_000),
             },
             TaskRow {
-                name: "设计星空配色".into(),
+                name: tr("设计星空配色", "Pick star colors").into(),
                 state: "进行中",
                 tokens: Some(6_000),
             },
             TaskRow {
-                name: "整理星座图鉴".into(),
+                name: tr("整理星座图鉴", "Sort star charts").into(),
                 state: "思考中",
                 tokens: None,
             },
@@ -2156,7 +2400,7 @@ mod tests {
                 card_content(
                     144,
                     1920,
-                    "小珑 · 3 个活跃任务",
+                    tr("小珑 · 3 个活跃任务", "XiaoLong · 3 active tasks"),
                     &lines,
                     Some(values),
                     (false, false),

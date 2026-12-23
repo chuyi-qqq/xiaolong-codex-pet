@@ -1,52 +1,56 @@
 <div align="center">
 
-# 小珑 · XiaoLong
+# XiaoLong · 小珑
 
-**陪你写代码的 Windows 桌宠**
+**English**　·　[简体中文](README.zh-CN.md)
 
-<img src="docs/media/xiaolong.gif" width="300" alt="小珑追着樱花看，扇动翅膀，随后坐下来敲键盘">
+**A tiny dragon for your Windows desktop**
 
-Windows x64　·　Rust　·　原生透明窗口　·　无需单独登录
+<img src="docs/media/xiaolong.gif" width="300" alt="XiaoLong follows a petal, flaps her wings and settles down to type">
 
-[使用说明](使用说明.txt)　·　[构建与测试](#从源码构建)　·　[素材授权](ARTWORK.md)
+Windows x64　·　Rust　·　English / 简体中文　·　No extra sign-in
+
+[Download for Windows](https://github.com/chuyi-qqq/xiaolong-codex-pet/releases/latest)　·　[User guide](GUIDE.en.txt)　·　[Build from source](#build-from-source)
 
 </div>
 
-小珑平时会追蝴蝶、吹樱花、抱尾巴和打盹。Codex 开始工作时，她坐下来敲键盘。有多项任务时，头顶会展开为会话列表，等你确认的排在最前。
+XiaoLong chases butterflies, catches stars and naps while you work. When Codex gets busy, she pulls out a keyboard. A badge above her head shows active tasks and puts requests for approval first.
 
-## 开始使用
+## Get started
 
-有 Windows 便携包时，完整解压到可写目录，双击 `xiaolong.exe`。从 GitHub **Code → Download ZIP** 得到的是源码，请按下方说明构建。程序包未签名。
+Download the **windows-x64.zip** asset from [Releases](https://github.com/chuyi-qqq/xiaolong-codex-pet/releases/latest), extract the entire folder somewhere writable and run **xiaolong.exe**. Keep all four executables together. The package is unsigned. GitHub's **Code → Download ZIP** contains the source.
 
-| 想做什么 | 怎么操作 |
-| --- | --- |
-| 看任务和用量 | 左键单击头顶栏或角色下半身。可固定详情、刷新和收起 |
-| 切换深色 | 右键 → 外观与大小 → 月夜模式 |
-| 和小珑互动 | 轻点头和脸、按住拖动、松开。右键 → 动作与陪伴，可点播动作 |
-| 共享屏幕时隐藏标题 | 右键 → Codex 联动 → 关闭多任务显示会话名 |
-| 随 Codex 启动 | 右键 → Codex 联动 → 随 Codex 启动。确认后登记当前用户的登录监听器 |
-| 只想一起打开一次 | 运行 `start-together.exe`，双启动功能面向 Windows 商店版 Codex |
-| 选择安装位置 | 运行 `pet-setup.exe`，可选数据目录、安装登记和 Hook 事件转发 |
-| 小珑不见了 | 检查全屏自动隐藏，左键点击托盘图标恢复。右键托盘可解锁穿透 |
+Right-click XiaoLong and pick **System**, **简体中文** or **English** at the bottom. System uses Simplified Chinese for Chinese Windows display languages and English elsewhere. Your choice takes effect immediately and stays on this PC. Session titles keep their original text.
 
 <table>
-<tr><th>月白 · 右键菜单</th><th>月夜 · 右键菜单</th></tr>
-<tr><td><img src="docs/media/day.png" width="302" alt="浅色菜单"></td><td><img src="docs/media/night.png" width="302" alt="深色菜单"></td></tr>
-<tr><th>头顶多任务栏</th><th>用量详情</th></tr>
-<tr><td valign="top"><img src="docs/media/tasks.png" width="275" alt="两个任务的会话名和状态"><br><br>只显示本机能匹配的会话标题。任务减少后恢复紧凑栏。<br><br>所有示例使用模拟数据。</td><td><img src="docs/media/usage.png" width="302" alt="多任务用量、周额度及缓存命中率"></td></tr>
+<tr><th>Day</th><th>Night</th></tr>
+<tr><td><img src="docs/media/day-en.png" width="302" alt="XiaoLong's light menu with the English option selected"></td><td><img src="docs/media/night-en.png" width="302" alt="XiaoLong's dark menu"></td></tr>
+<tr><th>Task badge</th><th>Usage details</th></tr>
+<tr><td valign="top"><img src="docs/media/tasks-en.png" width="275" alt="Three sample sessions with separate statuses"><br><br>Click the badge to see usage. The list collapses when only one task remains.<br><br>All screenshots use simulated data.</td><td><img src="docs/media/usage-en.png" width="302" alt="Weekly quota, per-task tokens, cache hit rate and average output"></td></tr>
 </table>
 
-## 数据从哪里来
+| To | Try |
+| --- | --- |
+| Check usage | Click the badge, the lower half of the pet or the tray icon. Pin the card to keep it open |
+| Play | Tap her head or cheek, drag and release, or choose **Activities** |
+| Change the theme | **Appearance → Night mode** |
+| Hide titles before screen sharing | **Codex → Show names for multiple tasks** off |
+| Launch with Codex | **Codex → Launch with Codex** adds a per-user watcher after confirmation |
+| Open both once | Run **start-together.exe** with the Microsoft Store version of Codex |
+| Choose install and data folders | Run **pet-setup.exe**. Windows registration and hooks are optional |
+| Bring her back | Leave full screen or click the tray icon. Right-click the tray icon to unlock click-through |
 
-- 桌宠可独立运行。默认在本机读取近期会话文件的尾部和新增事件，最多同时跟踪四份记录。可在 **Codex 联动** 关闭。不会主动向 OpenAI 查询额度或调用模型。
-- 默认允许显示会话名。多个活跃任务同时出现时，在启用相关开关的情况下，从本地 `session_index.jsonl` 最后 128 KiB 匹配标题。标题可能保留旧名称，也可能包含个人信息。缺失或被过滤时改用编号。
-- 最多展开四行，其余显示数量。判断任务依赖事件，可能延迟、遗漏或无法区分具体阶段。任务结束不表示测试通过。审批仍在 Codex 中操作。
-- 周额度与 5 小时额度仅展示有效的本机快照。周 Token 从本地周一零点累计可核实的增量，记录缺失或重启会造成低估。近 60 秒输出速率包含推理和等待时间。缓存展示命中百分比。缺少依据时显示「—」。
-- 运行桌宠本身不安装 Hook。可选的 `pet-hook.exe` 只向本机命名管道发送最小状态信息。正式安装需用户预览并确认，信任由 Codex 管理。请勿公开个人配置、会话文件、备份或 `data/`。
+## What the numbers mean
 
-## 从源码构建
+- XiaoLong runs on its own. By default it reads the tails and new events of up to four recent local Codex session files. Turn this off under **Codex**. The pet makes no model calls or online quota requests.
+- When multiple tasks are active, XiaoLong can match titles from the last 128 KiB of local `session_index.jsonl`. Names are on by default and may contain private information. Missing or filtered titles fall back to task numbers. The badge lists up to four tasks and counts the rest.
+- Events may be incomplete or delayed. A finished turn does not guarantee passing tests. Review approval requests in Codex.
+- The card shows only quota windows reported by a valid local snapshot. Weekly tokens count observed changes since Monday at local midnight. Restarts and missing records can lower totals. Output speed averages the last 60 seconds, including reasoning and wait time. Cache hits are percentages. **—** means unknown.
+- Launching the pet leaves hooks alone. Optional local hook forwarding requires preview and confirmation in setup, followed by manual trust in Codex. Keep settings, backups, session files and the `data/` directory private.
 
-使用 Windows x64、PowerShell 7 和 Rust stable 的 x64 工具链，包含 rustfmt 与 Clippy。本版在 Windows GNU 工具链 Rust 1.100.1 上验证。首次构建需要能访问 crates.io，已有完整缓存可以加 `-Offline`。
+## Build from source
+
+Use Windows x64, PowerShell 7 and stable x64 Rust with rustfmt and Clippy. Tested with Rust 1.100.1 for Windows GNU. The first build needs crates.io. Use `-Offline` with a populated cache.
 
 ```powershell
 git clone https://github.com/chuyi-qqq/xiaolong-codex-pet.git
@@ -54,17 +58,18 @@ Set-Location xiaolong-codex-pet
 pwsh -NoProfile -File .\构建.ps1
 ```
 
-脚本依次执行格式、编译、Clippy、单元测试及 Release 构建。默认输出到 `target/release/`，也可指定 `CARGO_TARGET_DIR`。可选参数 `-Toolchain` 指向包含 `bin` 的 Rust 工具链目录。开发时的临时配置放在 `_drafts/`。完整分发请保留四个 EXE、使用说明、两份许可、署名及第三方声明。
+The script checks formatting, compilation, Clippy and tests before building release binaries in `target/release/` or `CARGO_TARGET_DIR`. Pass `-Toolchain` to select a Rust directory containing `bin`. Temporary settings stay under `_drafts/`. Distribute the four EXEs with both user guides, licenses, artwork credits and third-party notices.
 
-| 代码 | 职责 |
+| Source | Purpose |
 | --- | --- |
-| `src/art/` | 原画分层、眼神、敲键、振翅和互动动作 |
-| `src/ui.rs`、`src/panel.rs`、`src/menu.rs` | 原生窗口、点击穿透、用量卡与菜单 |
-| `src/bridge/` | 任务归属、额度、用量和本地事件 |
-| `src/launch.rs`、`src/setup/` | 启动监听、自选安装和回滚 |
+| `src/art/` | Layered artwork, eye movement, typing, wings and gestures |
+| `src/ui.rs`, `src/panel.rs`, `src/menu.rs` | Native windows, hit testing, usage cards and controls |
+| `src/language.rs`, `src/captions.rs` | Language selection and status labels |
+| `src/bridge/` | Task attribution, quota snapshots and local events |
+| `src/launch.rs`, `src/setup/` | Launch watcher, setup and rollback |
 
-## 贡献与许可
+## Contributing and licensing
 
-提交问题时，请附 Windows 版本、显示缩放、软件版本和复现步骤。遮挡截图上的会话名与个人信息，无需上传会话日志或登录文件。
+When reporting an issue, include the Windows version, display scale, app version, language and steps to reproduce it. Redact session names and personal details from screenshots. Leave out credentials and session logs.
 
-代码按 [MIT](LICENSE) 提供，角色图与演示素材按 [CC BY 4.0](ARTWORK.md) 提供。[第三方许可](THIRD-PARTY-NOTICES.txt)。本项目由社区独立维护，与 OpenAI 没有隶属关系。
+[MIT code](LICENSE) · [CC BY 4.0 artwork and demos](ARTWORK.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt). Independent community project, unaffiliated with OpenAI.

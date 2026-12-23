@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+#[path = "../language.rs"]
+mod language;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -23,11 +25,20 @@ fn main() {
                 .is_some_and(|dir| companion(dir).spawn().is_ok())
         });
     if !started {
+        language::Language::System.apply();
         unsafe {
             MessageBoxW(
                 std::ptr::null_mut(),
-                windows_sys::w!("找不到或无法启动小珑。请确认 xiaolong.exe 与 start-together.exe 在同一文件夹，并直接双击入口。"),
-                windows_sys::w!("小珑 · 与 Codex 一起启动"),
+                if language::english() {
+                    windows_sys::w!("Cannot start XiaoLong. Keep xiaolong.exe and start-together.exe together and double-click the launcher.")
+                } else {
+                    windows_sys::w!("找不到或无法启动小珑。请确认 xiaolong.exe 与 start-together.exe 在同一文件夹，并直接双击入口。")
+                },
+                language::tr("小珑 · 与 Codex 一起启动", "XiaoLong · Launch with Codex")
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect::<Vec<_>>()
+                    .as_ptr(),
                 MB_OK | MB_ICONWARNING,
             );
         }

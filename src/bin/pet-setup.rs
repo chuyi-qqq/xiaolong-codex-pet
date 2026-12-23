@@ -1,5 +1,9 @@
 #![windows_subsystem = "windows"]
 
+#[macro_use]
+#[path = "../language.rs"]
+mod language;
+use language::{tr, Language};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -54,18 +58,27 @@ fn digest(bytes: &[u8]) -> String {
 fn setup_dir() -> Result<PathBuf> {
     Ok(std::env::current_exe()?
         .parent()
-        .ok_or("找不到安装程序目录。")?
+        .ok_or(tr(
+            "找不到安装程序目录。",
+            "Could not locate the setup folder.",
+        ))?
         .into())
 }
 fn hooks_path() -> Result<PathBuf> {
     let dir = match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
         Some(v) => PathBuf::from(v),
-        None => {
-            PathBuf::from(std::env::var_os("USERPROFILE").ok_or("找不到用户目录。")?).join(".codex")
-        }
+        None => PathBuf::from(
+            std::env::var_os("USERPROFILE")
+                .ok_or(tr("找不到用户目录。", "User profile folder unavailable."))?,
+        )
+        .join(".codex"),
     };
     if !dir.is_dir() {
-        return Err("未找到 Codex 用户目录，请先启动 Codex 或取消 Hook 选项。".into());
+        return Err(tr(
+            "未找到 Codex 用户目录，请先启动 Codex 或取消 Hook 选项。",
+            "Codex home unavailable. Start Codex first or turn off hooks.",
+        )
+        .into());
     }
     Ok(dir.join("hooks.json"))
 }
@@ -76,24 +89,34 @@ fn guard(path: &Path) -> Result<()> {
         || it.next() != Some(Component::RootDir)
         || path.file_name().is_none()
     {
-        return Err("请选择本地盘符下的绝对路径，不能使用盘根、网络或设备路径。".into());
+        return Err(tr(
+            "请选择本地盘符下的绝对路径，不能使用盘根、网络或设备路径。",
+            "Choose a local folder below the drive root. Network and device paths are unsupported.",
+        )
+        .into());
     }
     for part in it {
         let Component::Normal(name) = part else {
-            return Err("路径中不允许上级目录跳转。".into());
+            return Err(tr(
+                "路径中不允许上级目录跳转。",
+                "Parent folder references are not allowed.",
+            )
+            .into());
         };
-        let name = name.to_str().ok_or("路径包含无效字符。")?;
+        let name = name
+            .to_str()
+            .ok_or(tr("路径包含无效字符。", "Invalid path characters."))?;
         if name.contains([':', '"', '*', '?', '<', '>', '|'])
             || name.ends_with(['.', ' '])
             || name.chars().any(char::is_control)
         {
-            return Err("路径包含不安全的字符。".into());
+            return Err(tr("路径包含不安全的字符。", "Unsafe path characters.").into());
         }
     }
     for part in path.ancestors() {
         match fs::symlink_metadata(part) {
             Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
-                return Err("为保护已有文件，安装及配置路径不允许链接、联接或重解析点。".into())
+                return Err(tr("为保护已有文件，安装及配置路径不允许链接、联接或重解析点。", "To protect existing files, choose paths without links, junctions or reparse points.").into())
             }
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
@@ -108,7 +131,11 @@ fn app_path(path: &Path) -> Result<()> {
         .components()
         .any(|c| c.as_os_str().eq_ignore_ascii_case(".codex"))
     {
-        return Err("请为桌宠选择独立于 Codex 配置的目录。".into());
+        return Err(tr(
+            "请为桌宠选择独立于 Codex 配置的目录。",
+            "Choose a folder separate from Codex settings.",
+        )
+        .into());
     }
     Ok(())
 }
@@ -128,7 +155,11 @@ fn open_single(path: &Path) -> Result<File> {
         || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || !fp.metadata()?.is_file()
     {
-        return Err("不能处理多重链接或非常规文件。".into());
+        return Err(tr(
+            "不能处理多重链接或非常规文件。",
+            "Cannot process hard links or special files.",
+        )
+        .into());
     }
     Ok(fp)
 }
@@ -139,7 +170,11 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
     let mut file = open_single(path)?;
     if file.metadata()?.len() > MAX_JSON {
-        return Err("配置文件超出安全大小，已停止。".into());
+        return Err(tr(
+            "配置文件超出安全大小，已停止。",
+            "The settings file exceeds the safe size limit.",
+        )
+        .into());
     }
     let mut buf = Vec::new();
     file.read_to_end(&mut buf)?;
@@ -166,7 +201,7 @@ impl Mode {
     fn check(&self, path: &Path) -> Result<()> {
         if let Self::Sandbox(scope) = self {
             if !path.starts_with(scope) || path == scope {
-                return Err("自测路径越出隔离目录。".into());
+                return Err(tr("自测路径越出隔离目录。", "Test path outside sandbox.").into());
             }
         }
         guard(path)
@@ -174,7 +209,7 @@ impl Mode {
     fn recycle(&self, path: &Path) -> Result<()> {
         self.check(path)?;
         if path.is_dir() && fs::read_dir(path)?.next().is_some() {
-            return Err("已保留非空文件夹。".into());
+            return Err(tr("已保留非空文件夹。", "Nonempty folder kept.").into());
         }
         match self {
             Self::Windows => shell::recycle(path),
@@ -182,11 +217,17 @@ impl Mode {
                 let target = scope.join("mock-recycle").join(format!(
                     "{}-{}",
                     nonce(),
-                    path.file_name().ok_or("缺少文件名。")?.to_string_lossy()
+                    path.file_name()
+                        .ok_or(tr("缺少文件名。", "Missing file name."))?
+                        .to_string_lossy()
                 ));
                 self.check(&target)?;
                 if target.try_exists()? {
-                    return Err("测试回收目标已占用。".into());
+                    return Err(tr(
+                        "测试回收目标已占用。",
+                        "The test recycle destination is in use.",
+                    )
+                    .into());
                 }
                 fs::rename(path, target)?;
                 Ok(())
@@ -223,7 +264,10 @@ struct Created {
 impl Created {
     fn folder(&mut self, path: &Path) -> Result<()> {
         if !path.try_exists()? {
-            fs::create_dir_all(path.parent().ok_or("请选择有效的目录。")?)?;
+            fs::create_dir_all(
+                path.parent()
+                    .ok_or(tr("请选择有效的目录。", "Choose a valid folder."))?,
+            )?;
             guard(path)?;
             fs::create_dir(path)?;
             self.dirs.push(path.into());
@@ -242,13 +286,21 @@ impl Created {
         if self.started_hooks {
             if let Some((_, change)) = &plan.hooks {
                 if read_optional(&change.path)? != change.before {
-                    return Err("Hook 文件已改变，保留程序和清单以便核对恢复。".into());
+                    return Err(tr(
+                        "Hook 文件已改变，保留程序和清单以便核对恢复。",
+                        "Hooks changed. The program and manifest were kept for recovery.",
+                    )
+                    .into());
                 }
             }
         }
         for (path, hash) in self.files.iter().rev() {
             if file_digest(path)? != *hash {
-                return Err("安装文件已更改，已停止回滚。".into());
+                return Err(tr(
+                    "安装文件已更改，已停止回滚。",
+                    "An installed file changed. Rollback stopped.",
+                )
+                .into());
             }
             mode.recycle(path)?;
         }
@@ -271,7 +323,11 @@ impl Install {
             .as_os_str()
             .eq_ignore_ascii_case(self.data.as_os_str())
         {
-            return Err("数据路径请使用独立的子文件夹。".into());
+            return Err(tr(
+                "数据路径请使用独立的子文件夹。",
+                "Use a separate subfolder for data.",
+            )
+            .into());
         }
         if self.data.starts_with(&self.dir)
             && self
@@ -286,24 +342,38 @@ impl Install {
                         .any(|name| part.as_os_str().eq_ignore_ascii_case(name))
                 })
         {
-            return Err("数据目录与程序文件名冲突。".into());
+            return Err(tr(
+                "数据目录与程序文件名冲突。",
+                "A program file already uses the data folder name.",
+            )
+            .into());
         }
         if self.dir.try_exists()? && fs::read_dir(&self.dir)?.next().is_some() {
-            return Err(
-                "安装目录已有内容。请选择新建或空白的专用文件夹，现有文件不会被覆盖。".into(),
-            );
+            return Err(tr(
+                "安装目录已有内容。请选择新建或空白的专用文件夹，现有文件不会被覆盖。",
+                "Choose a new or empty folder. Existing files will be kept.",
+            )
+            .into());
         }
         if self.data.try_exists()? && !self.data.is_dir() {
-            return Err("数据路径必须是目录。".into());
+            return Err(tr("数据路径必须是目录。", "The data path must be a folder.").into());
         }
         if let Some((rec, change)) = &self.hooks {
             mode.check(&rec.path)?;
             if change.path != rec.path || read_optional(&rec.path)? != change.before {
-                return Err("预览后 Hook 配置已变化，请重试。".into());
+                return Err(tr(
+                    "预览后 Hook 配置已变化，请重试。",
+                    "Hooks changed after preview. Try again.",
+                )
+                .into());
             }
         }
         if matches!(mode, Mode::Sandbox(_)) && self.register {
-            return Err("自测不允许系统注册。".into());
+            return Err(tr(
+                "自测不允许系统注册。",
+                "Registration disabled in self-test.",
+            )
+            .into());
         }
         Ok(())
     }
@@ -312,7 +382,11 @@ impl Install {
         let mut created = Created::default();
         if let Err(e) = self.install(source, mode, &mut created) {
             if let Err(recovery) = created.rollback(&self, mode) {
-                return Err(format!("安装中断。{e}\n未完全回滚，请保留备份。{recovery}").into());
+                return Err(tr_format!(
+                    "安装中断。{e}\n未完全回滚，请保留备份。{recovery}",
+                    "Installation stopped. {e}\nRollback incomplete. Keep your backups. {recovery}"
+                )
+                .into());
             }
             return Err(e);
         }
@@ -334,12 +408,20 @@ impl Install {
             output.sync_all()?;
             drop(output);
             if file_digest(&target)? != files[name] {
-                return Err("复制后的文件校验失败，尚未写入 Hook。".into());
+                return Err(tr(
+                    "复制后的文件校验失败，尚未写入 Hook。",
+                    "Copied files failed verification. Hooks remain unchanged.",
+                )
+                .into());
             }
             created.files.push((target, files[name].clone()));
         }
         if self.data != self.dir.join("data") {
-            let raw = self.data.to_str().ok_or("数据路径无法编码。")?.as_bytes();
+            let raw = self
+                .data
+                .to_str()
+                .ok_or(tr("数据路径无法编码。", "Could not encode the data path."))?
+                .as_bytes();
             created.save(self.dir.join(DATA_PATH), raw)?;
             files.insert(DATA_PATH.into(), digest(raw));
         }
@@ -378,9 +460,12 @@ impl Removal {
     fn plan(dir: &Path, mode: &Mode) -> Result<Self> {
         mode.check(dir)?;
         app_path(dir)?;
-        let manifest = read_optional(&dir.join(MANIFEST))?.ok_or("未发现本工具的安装清单。")?;
-        let receipt: Receipt =
-            serde_json::from_slice(&manifest).map_err(|_| "安装清单无法解析。")?;
+        let manifest = read_optional(&dir.join(MANIFEST))?.ok_or(tr(
+            "未发现本工具的安装清单。",
+            "XiaoLong installation manifest missing.",
+        ))?;
+        let receipt: Receipt = serde_json::from_slice(&manifest)
+            .map_err(|_| tr("安装清单无法解析。", "Invalid installation manifest."))?;
         if receipt.dir != dir
             || receipt.version != env!("CARGO_PKG_VERSION")
             || receipt
@@ -389,10 +474,18 @@ impl Removal {
                 .any(|key| key != DATA_PATH && !BINARIES.contains(&key.as_str()))
             || BINARIES.iter().any(|key| !receipt.files.contains_key(*key))
         {
-            return Err("安装清单与本目录或版本不一致，停止卸载。".into());
+            return Err(tr(
+                "安装清单与本目录或版本不一致，停止卸载。",
+                "Manifest does not match this folder or version. Uninstall stopped.",
+            )
+            .into());
         }
         if receipt.registered && matches!(mode, Mode::Sandbox(_)) {
-            return Err("沙盒不处理系统注册。".into());
+            return Err(tr(
+                "沙盒不处理系统注册。",
+                "System registration disabled in sandbox.",
+            )
+            .into());
         }
         let mut backups = Vec::new();
         let change = if let Some(rec) = &receipt.hooks {
@@ -429,12 +522,16 @@ impl Removal {
     fn check_files(&self) -> Result<()> {
         let root = &self.receipt.dir;
         if read_optional(&root.join(MANIFEST))?.as_ref() != Some(&self.manifest) {
-            return Err("卸载清单已改变。".into());
+            return Err(tr("卸载清单已改变。", "The uninstall manifest changed.").into());
         }
         for (name, hash) in &self.receipt.files {
             let path = root.join(name);
             if path.try_exists()? && file_digest(&path)? != *hash {
-                return Err(format!("{name} 已被修改，停止清理以保护现有文件。").into());
+                return Err(tr_format!(
+                    "{name} 已被修改，停止清理以保护现有文件。",
+                    "{name} changed. Cleanup stopped to protect your files."
+                )
+                .into());
             }
         }
         Ok(())
@@ -443,7 +540,10 @@ impl Removal {
         self.check_files()?;
         let dir = &self.receipt.dir;
         if matches!(mode, Mode::Windows) && std::env::current_dir()?.starts_with(dir) {
-            std::env::set_current_dir(dir.parent().ok_or("缺少上级目录。")?)?;
+            std::env::set_current_dir(
+                dir.parent()
+                    .ok_or(tr("缺少上级目录。", "Missing parent folder."))?,
+            )?;
         }
         if let Some(change) = self.change {
             change.apply(mode)?;
@@ -459,7 +559,11 @@ impl Removal {
             if let Some(expected) = self.receipt.files.get(name) {
                 if path.try_exists()? {
                     if file_digest(&path)? != *expected {
-                        return Err("待清理文件已发生变化，请重试。".into());
+                        return Err(tr(
+                            "待清理文件已发生变化，请重试。",
+                            "A file changed during cleanup. Try again.",
+                        )
+                        .into());
                     }
                     mode.recycle(&path)?;
                 }
@@ -469,7 +573,11 @@ impl Removal {
             for (name, sha) in self.backups {
                 mode.check(&name)?;
                 if file_digest(&name)? != sha {
-                    return Err("配置备份已被改动，文件已保留。".into());
+                    return Err(tr(
+                        "配置备份已被改动，文件已保留。",
+                        "The settings backup changed and has been kept.",
+                    )
+                    .into());
                 }
                 mode.recycle(&name)?;
             }
@@ -489,6 +597,7 @@ impl Removal {
 #[path = "../setup/self_test.rs"]
 mod self_test;
 fn main() {
+    Language::System.apply();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--self-test") {
         if args.len() != 2 {

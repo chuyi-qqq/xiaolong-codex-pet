@@ -1,4 +1,4 @@
-use super::{wide, Path, Result};
+use super::{tr, wide, Path, Result};
 use windows::Win32::{
     Foundation::{E_ABORT, HWND},
     System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
@@ -136,7 +136,11 @@ pub fn recycle(path: &Path) -> Result<()> {
         op.DeleteItem(&item, &guard)?;
         op.PerformOperations()?;
         if op.GetAnyOperationsAborted()?.as_bool() || path.try_exists()? {
-            return Err("回收站不可用或文件被占用，已停止清理。".into());
+            return Err(tr(
+                "回收站不可用或文件被占用，已停止清理。",
+                "Recycle Bin unavailable or file in use. Cleanup stopped.",
+            )
+            .into());
         }
         Ok(())
     }

@@ -1,4 +1,4 @@
-use super::{wide, Path, Result};
+use super::{tr, wide, Path, Result};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
@@ -23,7 +23,7 @@ fn check(status: u32) -> Result<()> {
 }
 fn values(dir: &Path) -> [(&'static str, String); 5] {
     [
-        ("DisplayName", "小珑 · GPT 龙娘桌宠".into()),
+        ("DisplayName", "XiaoLong · 小珑".into()),
         ("DisplayVersion", env!("CARGO_PKG_VERSION").into()),
         ("InstallLocation", dir.display().to_string()),
         (
@@ -55,7 +55,11 @@ pub fn register(dir: &Path) -> Result<()> {
         ))?;
         let key = Key(raw);
         if disposition != REG_CREATED_NEW_KEY {
-            return Err("标准卸载项已存在，请先卸载旧版或关闭注册选项。".into());
+            return Err(tr(
+                "标准卸载项已存在，请先卸载旧版或关闭注册选项。",
+                "Uninstall entry exists. Remove the old version or turn off registration.",
+            )
+            .into());
         }
         for (label, value) in values(dir) {
             let data = wide(value);
@@ -104,7 +108,11 @@ pub fn unregister(dir: &Path) -> Result<()> {
         ))?;
         let entries = values(dir);
         if count as usize != entries.len() || children != 0 {
-            return Err("标准卸载注册项已被改动，已保留。".into());
+            return Err(tr(
+                "标准卸载注册项已被改动，已保留。",
+                "Uninstall entry changed and was kept.",
+            )
+            .into());
         }
         for (label, value) in entries {
             let expected = wide(value);
@@ -124,7 +132,11 @@ pub fn unregister(dir: &Path) -> Result<()> {
                 || bytes as usize != expected.len() * 2
                 || data != expected
             {
-                return Err("标准卸载注册项与本安装不匹配，已保留。".into());
+                return Err(tr(
+                    "标准卸载注册项与本安装不匹配，已保留。",
+                    "Uninstall entry belongs to another installation and was kept.",
+                )
+                .into());
             }
         }
         check(RegDeleteKeyW(HKEY_CURRENT_USER, name.as_ptr()))
