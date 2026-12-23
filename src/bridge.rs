@@ -1,0 +1,963 @@
+mod quota;
+mod rollout;
+mod tasks;
+pub use tasks::TaskRow;
+mod usage;
+mod wire;
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::ptr::{null, null_mut};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows_sys::Win32::System::IO::CancelSynchronousIo;
+use wire::{Event, Outcome, Packet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mood {
+    Idle,
+    Thinking,
+    Working,
+    Approval,
+    Done,
+    Interrupted,
+    Error,
+    Unknown,
+}
+
+pub struct Snapshot {
+    pub mood: Mood,
+    pub active: usize,
+    pub tasks: Vec<TaskRow>,
+    pub task: String,
+    pub tokens: Option<u64>,
+    pub token_source: &'static str,
+    pub usage: Usage,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub week: Option<u64>,
+    pub turn: Option<u64>,
+    pub last: Option<u64>,
+    pub input: Option<u64>,
+    pub cached: Option<u64>,
+    pub output_60s: Option<u64>,
+    pub output: Option<u64>,
+    pub reasoning: Option<u64>,
+}
+
+struct Turn {
+    id: u64,
+    change: Instant,
+    mood: Mood,
+    local: bool,
+    // Only the local lifecycle event can distinguish a successful terminal result
+    // from a Stop hook or a failed (and possibly retried) model request.
+    resolved: bool,
+    session: Option<u64>,
+    root: Option<u64>,
+}
+
+impl Turn {
+    fn active(&self) -> bool {
+        matches!(self.mood, Mood::Approval | Mood::Working | Mood::Thinking)
+    }
+
+    fn label(&self) -> &'static str {
+        let age = self.change.elapsed().as_secs();
+        if age >= 1800 {
+            return "暂无任务";
+        }
+        match self.mood {
+            Mood::Done if self.resolved => "任务已完成",
+            Mood::Done => "本轮已结束",
+            Mood::Interrupted => "已中断",
+            Mood::Error if self.resolved => "任务失败",
+            Mood::Error if age < 5 => "请求异常",
+            _ => "状态待确认",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Model {
+    turns: VecDeque<Turn>,
+    children: VecDeque<rollout::Activity>,
+    titles_enabled: bool,
+    titles: Vec<(u64, String)>,
+    per_task: Vec<(u64, u64)>,
+    requests: VecDeque<u64>,
+    hook_tokens: Option<u64>,
+    file_tokens: Option<u64>,
+    usage: Usage,
+    usage_turn: Option<u64>,
+    usage_stamp: Option<u64>,
+    local_enabled: bool,
+    local_epoch: u64,
+    recorded: Option<quota::Limits>,
+    listening: bool,
+}
+
+impl Model {
+    fn observe(&mut self, e: rollout::Activity) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let Some(age) = now.checked_sub(e.stamp) else {
+            return;
+        };
+        // A subagent can establish that work is ongoing when the main turn's
+        // start is outside the tail. Its end can never finish the main turn.
+        if e.child {
+            self.children.retain(|c| c.session != e.session);
+            if e.mood == Mood::Working
+                && age < 900
+                && !self
+                    .turns
+                    .iter()
+                    .any(|t| t.root == Some(e.root) && (t.resolved || t.mood == Mood::Done))
+            {
+                self.children.push_front(e);
+                self.children.truncate(32);
+            }
+            return;
+        }
+        self.children.retain(|c| c.root != e.root);
+        if age >= if e.mood == Mood::Working { 900 } else { 1800 } {
+            return;
+        }
+        let Some(mut change) = Instant::now().checked_sub(Duration::from_secs(age)) else {
+            return;
+        };
+        let resolved = e.mood != Mood::Working;
+        // An older tail can be rediscovered after a newer turn has already finished.
+        if !resolved
+            && self.turns.iter().any(|t| {
+                t.session == Some(e.session)
+                    && t.id != e.turn
+                    && t.change > change
+                    && t.change.duration_since(change) > Duration::from_secs(1)
+            })
+        {
+            return;
+        }
+        if let Some(i) = self.turns.iter().position(|t| t.id == e.turn) {
+            let prior = &mut self.turns[i];
+            prior.session.get_or_insert(e.session);
+            prior.root.get_or_insert(e.root);
+            if e.reported.is_some() && prior.active() && prior.local {
+                prior.change = prior.change.max(change);
+            }
+            // Tool/approval hooks outrank a delayed start. A final result can still
+            // settle a turn whose Stop hook was lost, or correct a provisional Stop.
+            if !resolved || (prior.resolved && (prior.mood != Mood::Done || e.mood == Mood::Done)) {
+                return;
+            }
+            if prior.mood == e.mood {
+                change = prior.change;
+            }
+            self.turns.remove(i);
+        }
+        // Only one foreground turn runs at a time in a given root session.
+        self.turns
+            .retain(|t| t.session != Some(e.session) || !t.active() || t.change > change);
+        self.turns.push_front(Turn {
+            id: e.turn,
+            mood: e.mood,
+            change,
+            local: true,
+            resolved,
+            session: Some(e.session),
+            root: Some(e.root),
+        });
+        self.turns.truncate(128);
+    }
+
+    fn apply(&mut self, p: Packet) -> bool {
+        let mut next = match p.event {
+            Event::UserPromptSubmit | Event::PostToolUse => Mood::Thinking,
+            Event::PreToolUse => Mood::Working,
+            Event::PermissionRequest => Mood::Approval,
+            Event::Stop => Mood::Done,
+            Event::Interrupt => Mood::Interrupted,
+            Event::PostModelRequest => {
+                if let (Some(id), Some(count)) = (p.request, p.tokens) {
+                    if !self.requests.contains(&id) {
+                        self.requests.push_front(id);
+                        self.requests.truncate(1024);
+                        self.hook_tokens =
+                            Some(self.hook_tokens.unwrap_or(0).saturating_add(count));
+                    }
+                }
+                // Model requests can retry. A completed request is not a completed turn.
+                match p.outcome {
+                    Some(Outcome::Failed) => Mood::Error,
+                    Some(Outcome::Cancelled) => Mood::Unknown,
+                    Some(Outcome::Completed)
+                        if self.turns.iter().any(|t| {
+                            t.id == p.turn
+                                && !t.resolved
+                                && matches!(t.mood, Mood::Error | Mood::Unknown)
+                        }) =>
+                    {
+                        Mood::Thinking
+                    }
+                    _ => return false,
+                }
+            }
+        };
+        let mut session = None;
+        let mut root = None;
+        if let Some(i) = self.turns.iter().position(|t| t.id == p.turn) {
+            let last = &self.turns[i];
+            // Background hooks may finish out of order.
+            if last.resolved
+                || (last.mood == Mood::Done
+                    && !matches!(p.event, Event::Interrupt | Event::PostModelRequest))
+                || (p.event == Event::UserPromptSubmit && !last.local)
+                || (last.mood == Mood::Approval
+                    && matches!(next, Mood::Working | Mood::Error | Mood::Unknown))
+            {
+                return false;
+            }
+            if next == Mood::Done && matches!(last.mood, Mood::Error | Mood::Unknown) {
+                next = Mood::Unknown;
+            }
+            session = last.session;
+            root = last.root;
+            self.turns.remove(i);
+        }
+        self.turns.push_front(Turn {
+            id: p.turn,
+            change: Instant::now(),
+            mood: next,
+            local: false,
+            resolved: next == Mood::Interrupted,
+            session,
+            root,
+        });
+        self.turns.truncate(128);
+        next == Mood::Done
+    }
+
+    fn visible(&self) -> impl Iterator<Item = &Turn> {
+        self.turns
+            .iter()
+            .filter(|t| t.active() && t.change.elapsed().as_secs() < 900)
+    }
+    fn names_needed(&self) -> Vec<u64> {
+        if !self.titles_enabled || !self.local_enabled || self.visible().nth(1).is_none() {
+            return Vec::new();
+        }
+        let mut ids: Vec<_> = self.visible().filter_map(|t| t.session).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.truncate(8);
+        ids
+    }
+    fn task_rows(&self) -> Vec<TaskRow> {
+        let mut items: Vec<_> = self.visible().collect();
+        if items.len() < 2 {
+            return Vec::new();
+        }
+        items.sort_by_key(|t| (t.mood != Mood::Approval, t.session.unwrap_or(t.id), t.id));
+        let mut rows: Vec<_> = items
+            .iter()
+            .take(4)
+            .map(|t| {
+                let named = if self.titles_enabled && self.local_enabled {
+                    self.titles
+                        .iter()
+                        .find(|(key, _)| Some(*key) == t.session)
+                        .map(|(_, v)| v.clone())
+                } else {
+                    None
+                };
+                let code = (t.session.unwrap_or(t.id) % 10000) as u16;
+                TaskRow {
+                    name: named.unwrap_or_else(|| format!("任务 {code:04}")),
+                    state: match t.mood {
+                        Mood::Approval => "等确认",
+                        Mood::Thinking => "思考中",
+                        _ => "进行中",
+                    },
+                    tokens: self
+                        .per_task
+                        .iter()
+                        .find(|(id, _)| *id == t.id)
+                        .map(|(_, v)| *v),
+                }
+            })
+            .collect();
+        // Put disambiguation before long names so it survives ellipsis and approval reordering.
+        let keys: Vec<String> = rows
+            .iter()
+            .map(|r| r.name.chars().take(7).collect())
+            .collect();
+        for (i, row) in rows.iter_mut().enumerate() {
+            if keys
+                .iter()
+                .enumerate()
+                .any(|(j, key)| i != j && key == &keys[i])
+            {
+                let identity = |j: usize| (items[j].session.unwrap_or(items[j].id), items[j].id);
+                let index = (0..keys.len())
+                    .filter(|&j| keys[i] == keys[j] && identity(j) < identity(i))
+                    .count()
+                    + 1;
+                row.name = format!("{index} · {}", row.name);
+            }
+        }
+        if items.len() > 4 {
+            rows.push(TaskRow {
+                name: format!("另有 {} 个任务", items.len() - 4),
+                state: "活跃",
+                tokens: None,
+            })
+        }
+        rows
+    }
+    fn snapshot(&self) -> Snapshot {
+        let mut active = 0;
+        let mut mood = Mood::Idle;
+        for t in &self.turns {
+            let age = t.change.elapsed().as_secs();
+            if t.active() {
+                if age < 900 {
+                    if active == 0 || t.mood == Mood::Approval {
+                        mood = t.mood;
+                    }
+                    active += 1;
+                } else if age < 930 && mood == Mood::Idle {
+                    mood = Mood::Unknown;
+                }
+            } else if age < 5 && mood == Mood::Idle {
+                mood = t.mood;
+            }
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let latest = self.turns.iter().max_by_key(|t| t.change);
+        let assisting = active == 0
+            && self.children.iter().any(|c| {
+                let age = now.saturating_sub(c.stamp);
+                age < 900 && latest.is_none_or(|t| t.change.elapsed().as_secs() > age + 1)
+            });
+        if assisting {
+            mood = Mood::Working;
+            active = 1;
+        }
+        let task = match mood {
+            Mood::Approval => "等待确认",
+            _ if assisting => "协作处理中",
+            _ if active > 1 => "多任务进行中",
+            Mood::Thinking => "正在思考",
+            Mood::Working => "任务进行中",
+            _ if latest.is_none_or(|t| t.change.elapsed().as_secs() >= 1800)
+                && self
+                    .usage_stamp
+                    .is_some_and(|s| now.checked_sub(s).is_some_and(|age| age < 60)) =>
+            {
+                "状态待确认"
+            }
+            _ => latest.map_or("暂无任务", Turn::label),
+        }
+        .to_owned();
+        let (token_source, tokens) = if self.hook_tokens.is_some() {
+            ("本次运行", self.hook_tokens)
+        } else if self.file_tokens.is_some() {
+            ("最近会话", self.file_tokens)
+        } else {
+            ("本次运行", None)
+        };
+        let lines = self
+            .recorded
+            .as_ref()
+            .and_then(quota::Limits::lines)
+            .unwrap_or_else(|| {
+                let source = if tokens.is_some() {
+                    token_source
+                } else {
+                    "暂无数据"
+                };
+                let info = if !self.local_enabled {
+                    "已关闭本地读取"
+                } else {
+                    "等候 Codex 更新用量"
+                };
+                vec![
+                    format!("本地估算 · {source}"),
+                    tokens
+                        .map(|n| {
+                            let mut digits = n.to_string();
+                            for i in (1..digits.len()).rev().skip(2).step_by(3) {
+                                digits.insert(i, ',');
+                            }
+                            format!("{digits} Token")
+                        })
+                        .unwrap_or_else(|| {
+                            if self.listening {
+                                "暂无近期用量记录".into()
+                            } else {
+                                "尚未收到用量记录".into()
+                            }
+                        }),
+                    info.into(),
+                ]
+            });
+        let mut usage = self.usage;
+        if active != 1
+            || !self.turns.iter().any(|t| {
+                t.active() && t.change.elapsed().as_secs() < 900 && Some(t.id) == self.usage_turn
+            })
+        {
+            usage.turn = None;
+        }
+        Snapshot {
+            mood,
+            active,
+            tasks: if active > 1 {
+                self.task_rows()
+            } else {
+                Vec::new()
+            },
+            task,
+            tokens,
+            token_source,
+            usage,
+            lines,
+        }
+    }
+}
+
+struct Core {
+    model: Mutex<Model>,
+    refresh: mpsc::SyncSender<bool>,
+}
+
+impl Core {
+    fn model(&self) -> std::sync::MutexGuard<'_, Model> {
+        self.model.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Bridge {
+    core: Arc<Core>,
+    readers: Vec<JoinHandle<()>>,
+}
+
+impl Bridge {
+    pub fn start(_data_dir: PathBuf, local_enabled: bool) -> Self {
+        Self::new(None, local_enabled)
+    }
+
+    fn new(test: Option<u32>, local_enabled: bool) -> Self {
+        let (refresh, rx) = mpsc::sync_channel(1);
+        let core = Arc::new(Core {
+            model: Mutex::default(),
+            refresh,
+        });
+        let readers = listeners(&core, test);
+        core.model().listening = !readers.is_empty();
+        core.model().local_enabled = local_enabled;
+        if test.is_none() {
+            let state = Arc::downgrade(&core);
+            thread::spawn(move || quota::worker(state, rx));
+        }
+        Self { core, readers }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.core.model().snapshot()
+    }
+
+    pub fn refresh(&self) {
+        let _ = self.core.refresh.try_send(true);
+    }
+
+    pub fn set_titles(&self, enabled: bool) {
+        let mut m = self.core.model();
+        m.titles_enabled = enabled;
+        if !enabled {
+            m.titles.clear()
+        }
+        let _ = self.core.refresh.try_send(false);
+    }
+    pub fn set_local_source(&self, enabled: bool) {
+        let mut m = self.core.model();
+        if m.local_enabled != enabled {
+            m.local_epoch = m.local_epoch.wrapping_add(1);
+        }
+        m.local_enabled = enabled;
+        if !enabled {
+            m.file_tokens = None;
+            m.usage = Usage::default();
+            m.usage_turn = None;
+            m.usage_stamp = None;
+            m.titles.clear();
+            m.per_task.clear();
+            m.children.clear();
+            m.recorded = None;
+            m.turns.retain(|turn| !turn.local);
+        }
+        let _ = self.core.refresh.try_send(false);
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        for reader in &self.readers {
+            // Cancel only our own waiting pipe threads; the GUI never joins a blocked reader.
+            unsafe {
+                CancelSynchronousIo(reader.as_raw_handle());
+            }
+        }
+    }
+}
+
+fn listeners(core: &Arc<Core>, test: Option<u32>) -> Vec<JoinHandle<()>> {
+    let mut threads = Vec::new();
+    let Some(name) = wire::pipe_name(test) else {
+        return threads;
+    };
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    for i in 0..4 {
+        let flags = if i == 0 {
+            FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            0
+        };
+        // Inbound, local-only, one bounded message per connection, no replies.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_INBOUND | flags,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+                4,
+                0,
+                512,
+                0,
+                null(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            break;
+        }
+        let file = unsafe { File::from_raw_handle(handle) };
+        let state = Arc::downgrade(core);
+        if let Ok(t) = thread::Builder::new().spawn(move || receive(file, state)) {
+            threads.push(t);
+        } else {
+            break;
+        }
+    }
+    threads
+}
+
+fn receive(mut file: File, state: Weak<Core>) {
+    let pipe = file.as_raw_handle();
+    let mut bytes = [0; 512];
+    while state.strong_count() > 0 {
+        let ready = unsafe {
+            ConnectNamedPipe(pipe, null_mut()) != 0
+                || match GetLastError() {
+                    ERROR_PIPE_CONNECTED => true,
+                    ERROR_OPERATION_ABORTED => break,
+                    _ => false,
+                }
+        };
+        let msg = if ready {
+            file.read(&mut bytes)
+                .ok()
+                .and_then(|n| serde_json::from_slice::<Packet>(&bytes[..n]).ok())
+        } else {
+            None
+        };
+        unsafe {
+            DisconnectNamedPipe(pipe);
+        }
+        if let (Some(p), Some(core)) = (msg, state.upgrade()) {
+            if core.model().apply(p) {
+                let _ = core.refresh.try_send(true);
+            }
+        }
+    }
+}
+
+pub fn self_test(_data_dir: PathBuf) -> Result<(), String> {
+    // Use a dedicated pipe, never the installed app's settings, account or process.
+    let id = std::process::id();
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("pet-hook.exe");
+    let invoke = |input: Option<&str>| -> Result<(), String> {
+        let start = Instant::now();
+        let mut child = Command::new(&exe)
+            .arg(format!("--test-pipe={id}"))
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(msg) = input {
+            let mut stdin = child.stdin.take().ok_or("Hook 缺少输入管道")?;
+            stdin.write_all(msg.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if start.elapsed() >= Duration::from_millis(300) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Hook 进程超时".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.code() != Some(0)
+            || !out.stdout.is_empty()
+            || !out.stderr.is_empty()
+            || start.elapsed() >= Duration::from_millis(300)
+        {
+            return Err("Hook 退出状态、静默或时限异常".into());
+        }
+        Ok(())
+    };
+    let msg = |name: &str| {
+        format!(r#"{{"hook_event_name":"{name}","session_id":"mock","turn_id":"test"}}"#)
+    };
+    invoke(Some(&msg("Stop")))?;
+    invoke(None)?;
+    let bridge = Bridge::new(Some(id), false);
+    invoke(Some("bad"))?;
+    for (name, expected) in [
+        ("UserPromptSubmit", Mood::Thinking),
+        ("PreToolUse", Mood::Working),
+        ("PermissionRequest", Mood::Approval),
+        ("PostToolUse", Mood::Thinking),
+        ("Stop", Mood::Done),
+    ] {
+        invoke(Some(&msg(name)))?;
+        let start = Instant::now();
+        while bridge.snapshot().mood != expected {
+            if start.elapsed() > Duration::from_millis(300) {
+                return Err(format!("Hook 联动异常 {name}"));
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    for _ in 0..2 {
+        invoke(Some(
+            r#"{"hook_event_name":"PostModelRequest","session_id":"mock","turn_id":"test","request_id":"a","attempt_number":1,"status":"completed","token_usage":{"total_tokens":42}}"#,
+        ))?;
+    }
+    if bridge.core.model().hook_tokens != Some(42) {
+        return Err("Hook 用量统计或去重失败".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn packet(event: Event, turn: u64) -> Packet {
+        Packet {
+            event,
+            turn,
+            outcome: None,
+            tokens: None,
+            request: None,
+        }
+    }
+
+    #[test]
+    fn simultaneous_turns_and_delayed_delivery() {
+        let mut m = Model::default();
+        m.apply(packet(Event::PermissionRequest, 1));
+        m.apply(packet(Event::PreToolUse, 2));
+        m.apply(packet(Event::UserPromptSubmit, 1));
+        assert_eq!(m.snapshot().active, 2);
+        assert_eq!(m.snapshot().mood, Mood::Approval);
+        assert_eq!(m.snapshot().task, "等待确认");
+        m.apply(packet(Event::Interrupt, 1));
+        assert_eq!(m.snapshot().mood, Mood::Working);
+        assert!(m.apply(packet(Event::Stop, 2)));
+        assert!(!m.apply(packet(Event::Stop, 2)));
+        m.apply(packet(Event::PostToolUse, 2));
+        assert_eq!(m.snapshot().mood, Mood::Done);
+        assert_eq!(m.snapshot().task, "本轮已结束");
+        assert_eq!(m.snapshot().active, 0);
+    }
+
+    #[test]
+    fn multiple_tasks_keep_identity_and_protect_titles() {
+        let mut m = Model {
+            local_enabled: true,
+            titles_enabled: true,
+            ..Default::default()
+        };
+        m.apply(packet(Event::PreToolUse, 121));
+        m.apply(packet(Event::PermissionRequest, 34));
+        m.turns[0].session = Some(7);
+        m.turns[1].session = Some(9);
+        m.titles = vec![(9, "Work".into()), (7, "Review".into())];
+        m.per_task = vec![(121, 102)];
+        let snap = m.snapshot();
+        assert_eq!(snap.active, 2);
+        assert_eq!(snap.tasks[0].name, "Review");
+        assert_eq!(snap.tasks[0].tokens, None);
+        assert_eq!(snap.tasks[1].tokens, Some(102));
+        assert_eq!(m.names_needed(), vec![7, 9]);
+        m.titles_enabled = false;
+        assert!(
+            m.names_needed().is_empty()
+                && m.snapshot()
+                    .tasks
+                    .iter()
+                    .all(|r| r.name.starts_with("任务 "))
+        );
+        m.apply(packet(Event::Stop, 121));
+        assert!(m.snapshot().tasks.is_empty())
+    }
+    #[test]
+    fn similar_titles_keep_numbers_when_approval_moves_and_overflow_is_counted() {
+        let mut m = Model {
+            local_enabled: true,
+            titles_enabled: true,
+            ..Default::default()
+        };
+        for id in 1..=6 {
+            m.apply(packet(Event::PreToolUse, id));
+            m.turns[0].session = Some(id);
+            m.titles.push((id, format!("桌宠菜单与动画升级第{id}版")));
+        }
+        let before = m.snapshot();
+        assert_eq!(before.tasks.len(), 5);
+        assert_eq!(before.tasks[4].name, "另有 2 个任务");
+        assert!(before.tasks[2].name.starts_with("3 · "));
+        m.apply(packet(Event::PermissionRequest, 3));
+        assert_eq!(m.snapshot().tasks[0].name, before.tasks[2].name);
+    }
+
+    #[test]
+    fn no_double_counting() {
+        let mut m = Model::default();
+        for request in [2, 2, 3] {
+            let mut p = packet(Event::PostModelRequest, 1);
+            p.request = Some(request);
+            p.tokens = Some(18);
+            m.apply(p);
+        }
+        assert_eq!(m.hook_tokens, Some(36));
+        assert_eq!(m.snapshot().tokens, Some(36));
+        assert_eq!(m.snapshot().token_source, "本次运行");
+        m.file_tokens = Some(90);
+        assert!(m.snapshot().lines[0].contains("本地估算"));
+        assert_eq!(m.snapshot().lines[1], "36 Token");
+        assert_eq!(m.snapshot().tokens, Some(36));
+        assert_eq!(m.snapshot().token_source, "本次运行");
+    }
+
+    #[test]
+    fn task_usage_is_scoped_to_one_active_turn_and_stopping_clears_local_values() {
+        let bridge = Bridge::new(Some(99), true);
+        {
+            let mut m = bridge.core.model();
+            m.usage = Usage {
+                week: Some(900),
+                turn: Some(42),
+                last: Some(11),
+                ..Default::default()
+            };
+            m.usage_turn = Some(5);
+            m.apply(packet(Event::PreToolUse, 5));
+            assert_eq!(m.snapshot().usage.turn, Some(42));
+            m.apply(packet(Event::UserPromptSubmit, 6));
+            assert_eq!(m.snapshot().usage.turn, None);
+            m.apply(packet(Event::Stop, 5));
+            assert_eq!(m.snapshot().usage.turn, None);
+            assert_eq!(m.snapshot().usage.week, Some(900));
+        }
+        bridge.set_local_source(false);
+        assert_eq!(bridge.snapshot().usage, Usage::default());
+    }
+
+    #[test]
+    fn local_events_do_not_override_hooks_or_repeat_completion() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = |turn, mood| rollout::Activity {
+            reported: None,
+            session: 1,
+            root: turn,
+            child: false,
+            turn,
+            mood,
+            stamp: now,
+        };
+        m.observe(event(1, Mood::Working));
+        assert_eq!(m.snapshot().mood, Mood::Working);
+        m.apply(packet(Event::PermissionRequest, 1));
+        m.observe(event(1, Mood::Working));
+        assert_eq!(m.snapshot().mood, Mood::Approval);
+        assert!(m.apply(packet(Event::Stop, 1)));
+        m.observe(event(1, Mood::Done));
+        assert_eq!(m.turns.len(), 1);
+        m.observe(event(2, Mood::Done));
+        let original = m.turns[0].change;
+        assert!(!m.apply(packet(Event::Stop, 2)));
+        m.observe(event(2, Mood::Done));
+        assert_eq!(m.turns[0].change, original);
+        assert_eq!(m.snapshot().mood, Mood::Done);
+    }
+
+    #[test]
+    fn confirmed_completion_outlives_animation_and_yields_to_active_tasks() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = |session, turn, mood| rollout::Activity {
+            reported: None,
+            session,
+            root: turn,
+            child: false,
+            turn,
+            mood,
+            stamp: now,
+        };
+        m.observe(event(1, 1, Mood::Working));
+        m.apply(packet(Event::PreToolUse, 1));
+        m.observe(event(1, 1, Mood::Done));
+        m.turns[0].change -= Duration::from_secs(20);
+        assert_eq!(m.snapshot().mood, Mood::Idle);
+        assert_eq!(m.snapshot().task, "任务已完成");
+        m.turns[0].change -= Duration::from_secs(1800);
+        assert_eq!(m.snapshot().task, "暂无任务");
+        m.observe(event(2, 2, Mood::Working));
+        m.observe(event(3, 3, Mood::Working));
+        assert_eq!(m.snapshot().task, "多任务进行中");
+        m.observe(event(3, 3, Mood::Done));
+        assert_eq!(m.snapshot().task, "任务进行中");
+        m.observe(event(2, 2, Mood::Interrupted));
+        assert_eq!(m.snapshot().task, "已中断");
+    }
+
+    #[test]
+    fn older_root_does_not_resurrect_a_finished_session() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = |turn, mood, stamp| rollout::Activity {
+            session: 42,
+            turn,
+            root: turn,
+            mood,
+            stamp,
+            child: false,
+            reported: None,
+        };
+        m.observe(event(2, Mood::Done, now));
+        m.observe(event(1, Mood::Working, now - 12));
+        assert_eq!(m.snapshot().active, 0);
+        assert_eq!(m.snapshot().task, "任务已完成");
+    }
+    #[test]
+    fn stop_does_not_turn_failure_into_success() {
+        let mut m = Model::default();
+        let mut failure = packet(Event::PostModelRequest, 1);
+        failure.outcome = Some(Outcome::Failed);
+        m.apply(failure);
+        m.apply(packet(Event::Stop, 1));
+        assert_eq!(m.snapshot().task, "状态待确认");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        m.observe(rollout::Activity {
+            reported: None,
+            session: 1,
+            root: 1,
+            child: false,
+            turn: 1,
+            mood: Mood::Error,
+            stamp: now,
+        });
+        assert!(!m.apply(packet(Event::Stop, 1)));
+        assert_eq!(m.snapshot().task, "任务失败");
+    }
+
+    #[test]
+    fn a_late_child_never_hides_a_finished_root_without_a_visible_start() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = |turn, mood| rollout::Activity {
+            reported: None,
+            session: turn,
+            turn,
+            mood,
+            root: 5,
+            child: turn != 5,
+            stamp: now,
+        };
+        m.usage_stamp = Some(now);
+        assert_eq!(m.snapshot().task, "状态待确认");
+        m.observe(event(6, Mood::Working));
+        assert_eq!(m.snapshot().task, "协作处理中");
+        m.observe(event(6, Mood::Done));
+        assert_eq!(m.snapshot().task, "状态待确认");
+        m.observe(event(5, Mood::Done));
+        m.turns[0].change -= Duration::from_secs(50);
+        m.observe(event(7, Mood::Working));
+        assert_eq!(m.snapshot().task, "任务已完成");
+        assert_eq!(m.snapshot().active, 0);
+        m.observe(event(7, Mood::Done));
+        assert_eq!(m.snapshot().mood, Mood::Idle);
+    }
+
+    #[test]
+    fn quota_does_not_hide_usage_or_require_login() {
+        let mut m = Model {
+            file_tokens: Some(9000),
+            local_enabled: true,
+            ..Default::default()
+        };
+        let window = serde_json::from_str(r#"{"used_percent":13,"window_minutes":300}"#).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        m.recorded = quota::Limits::observed([window], now);
+        let snap = m.snapshot();
+        assert!(snap.lines[0].starts_with("Codex 快照"));
+        assert_eq!(snap.tokens, Some(9000));
+        assert_eq!(snap.token_source, "最近会话");
+        m.recorded = None;
+        assert!(!m.snapshot().lines.join("").contains("订阅设置"));
+    }
+}
