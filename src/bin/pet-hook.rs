@@ -37,9 +37,10 @@ fn packet(data: &[u8]) -> Option<Packet> {
     if h.session_id.is_empty() || h.turn_id.is_empty() {
         return None;
     }
-    let turn = fingerprint((h.session_id, h.turn_id));
+    let turn = fingerprint((&h.session_id, h.turn_id));
     let mut msg = Packet {
         turn,
+        session: Some(fingerprint(h.session_id)),
         event: h.hook_event_name,
         request: None,
         tokens: None,
@@ -111,6 +112,7 @@ mod tests {
     fn private_fields_never_enter_packet() {
         let input = br#"{"hook_event_name":"PostModelRequest","session_id":"secret","turn_id":"secret","request_id":"secret","status":"completed","token_usage":{"input_tokens":9,"output_tokens":4,"cached_input_tokens":4},"prompt":"secret","tool_input":{"command":"secret"},"tool_response":"secret","error":"secret"}"#;
         let msg = packet(input).unwrap();
+        assert_eq!(msg.session, Some(fingerprint("secret")));
         assert_eq!(msg.tokens, Some(13));
         assert!(!serde_json::to_string(&msg).unwrap().contains("secret"));
         assert!(packet(b"{}").is_none());

@@ -34,10 +34,10 @@ use behavior::smooth;
 pub use behavior::{idle, travel};
 
 const SHEETS: [&[u8]; 7] = [
-    include_bytes!("../assets/moon.png"),
-    include_bytes!("../assets/moon-extra.png"),
-    include_bytes!("../assets/moon-motion.png"),
-    include_bytes!("../assets/moon-wave.png"),
+    include_bytes!(concat!(env!("OUT_DIR"), "/moon.png")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/moon-extra.png")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/moon-motion.png")),
+    include_bytes!(concat!(env!("OUT_DIR"), "/moon-wave.png")),
     include_bytes!("../assets/moon-rest.png"),
     include_bytes!("../assets/moon-fly.png"),
     include_bytes!("../assets/moon-play.png"),
@@ -271,9 +271,7 @@ const NAMES: [&str; 28] = [
 fn forelock(index: usize, image: &mut Pixmap) -> Option<(u32, Pixmap)> {
     let (left, bottom) = match index {
         0 => (266, 57),
-        1 => (241, 57),
-        12 | 15 => (251, 53),
-        13 | 14 => (251, 56),
+        12 => (251, 53),
         16 => (265, 61),
         18 => (257, 58),
         19 => (220, 56),
@@ -361,6 +359,11 @@ impl Art {
         let wave = limbs::Wave::new(&frames);
         let eyes = eyes::Eyes::new(&body, &frames[1]);
         let wings = wings::Wings::new(&mut body);
+        let cheer = limbs::Cheer::new(&frames[4]);
+        // Free the source cells once their animated parts have been extracted.
+        for i in [0, 1, 2, 4, 8, 9, 13, 14, 15] {
+            frames[i] = Pixmap::new(1, 1).unwrap();
+        }
         Self {
             desk,
             puppet: Some(Puppet {
@@ -369,7 +372,7 @@ impl Art {
                 wings,
                 legs,
                 wave,
-                cheer: limbs::Cheer::new(&frames[4]),
+                cheer,
             }),
             size,
             frames,
@@ -933,6 +936,7 @@ impl Art {
                     .map(|center| smooth((0.152 - (at - center).abs()) / 0.102))
                     .fold(0.0f32, f32::max)
             };
+            let blink = blink.max(guide.map_or(0., Guide::blink));
             let wink = if pose == Pose::Peek {
                 smooth((t - 0.24) / 0.12) * smooth((1.48 - t) / 0.26)
             } else if pose == Pose::Wave {
@@ -1007,6 +1011,9 @@ impl Art {
         } else {
             Landmarks::flat(index, transform, size)
         };
+        if let (Some(desk), Some(g)) = (&self.desk, guide) {
+            desk.unfold(&mut buf, g.board());
+        }
         if pose == Pose::Chase {
             butterfly::draw(&mut buf, t, false);
         }

@@ -245,7 +245,7 @@ fn mesh(
     vertex: impl Fn(f32, f32) -> Vertex,
 ) -> Landmarks {
     let goal = guide.map_or(at, |g| g.target(at));
-    let shift = guide.map(|g| Offset::new(at, goal, g.lift()));
+    let shift = guide.map(|g| Offset::new(at, goal, g));
     let n = out.width() as usize;
     let pixels = out.data_mut().as_chunks_mut::<4>().0;
     let src = src.data().as_chunks::<4>().0;

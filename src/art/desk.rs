@@ -224,6 +224,7 @@ pub(super) struct Desk {
     closed: Pixmap,
     wings: Wings,
     arms: [Arm; 2],
+    board: super::limbs::Part,
 }
 impl Desk {
     pub(super) fn new(base: &Pixmap, closed: &Pixmap, other: &Pixmap) -> Self {
@@ -233,10 +234,36 @@ impl Desk {
         Self {
             legs,
             closed: closed.clone(),
+            board: super::limbs::Part::cut(
+                base,
+                &[
+                    (276, 389),
+                    (297, 375),
+                    (353, 380),
+                    (379, 371),
+                    (432, 370),
+                    (458, 375),
+                    (477, 368),
+                    (510, 396),
+                    (510, 413),
+                    (293, 424),
+                    (276, 409),
+                ],
+            ),
             arms: [Arm::new(&body, other, false), Arm::new(&body, other, true)],
             body,
             wings,
         }
+    }
+
+    pub(super) fn unfold(&self, out: &mut Pixmap, t: f32) {
+        if t <= 0. {
+            return;
+        }
+        let x = 0.91 * t;
+        let y = 0.78 * t;
+        let tr = Transform::from_row(x, 0., 0., y, 381. - 392. * x, 427. - 424. * y - 9. * t);
+        self.board.draw(out, tr, 1.);
     }
 
     pub(super) fn draw(
@@ -276,7 +303,12 @@ impl Desk {
         self.arms[1].apply(&mut body, touch(t, RIGHT));
         self.legs
             .draw(&mut body, Pose::Type, t as f32 * 0.001, clock);
-        self.eyes(&mut body, look, blink, glance);
+        self.eyes(
+            &mut body,
+            look,
+            blink.max(guide.map_or(0., super::Guide::blink)),
+            glance,
+        );
         self.wings
             .draw(out, tr, clock, 0.25 + 0.56 * glance + 0.19 * check);
         rig::draw(out, &body, tr, sample, look, guide)

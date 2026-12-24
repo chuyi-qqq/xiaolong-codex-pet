@@ -4,10 +4,58 @@ use tiny_skia::{FillRule, FilterQuality, Mask, PathBuilder, Pixmap, PixmapPaint,
 const SIZES: [u32; 4] = [16, 32, 48, 256];
 const MASTER: u32 = 768;
 
+// Built-in puppets use only the lids, cuffs and lining from these tiles.
+// Keep sampling margins for all desktop scales. Original art stays intact.
+fn pack_parts(root: &std::path::Path) {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for (sheet, name) in [
+        "moon.png",
+        "moon-extra.png",
+        "moon-motion.png",
+        "moon-wave.png",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = root.join("assets").join(name);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let mut reader = png::Decoder::new(fs::File::open(path).unwrap())
+            .read_info()
+            .unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(
+            (info.width, info.height, info.color_type, info.bit_depth),
+            (1254, 1254, png::ColorType::Rgba, png::BitDepth::Eight)
+        );
+        for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (i % 1254, i / 1254);
+            let tile = 4 * sheet + x / 627 + 2 * (y / 627);
+            let area = match tile {
+                1 => (205..530, 80..322),
+                4 => (163..556, 143..498),
+                8 => (295..445, 258..444),
+                13 => (158..375, 140..422),
+                14 => (167..453, 286..496),
+                9 | 15 => (0..0, 0..0),
+                _ => continue,
+            };
+            if !area.0.contains(&(x % 627)) || !area.1.contains(&(y % 627)) {
+                px.fill(0);
+            }
+        }
+        let mut enc = png::Encoder::new(fs::File::create(out.join(name)).unwrap(), 1254, 1254);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_compression(png::Compression::Best);
+        enc.set_adaptive_filter(png::AdaptiveFilterType::Adaptive);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+}
+
 fn main() {
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let source = root.join("assets/moon.png");
-    println!("cargo:rerun-if-changed={}", source.display());
+    pack_parts(&root);
     println!("cargo:rerun-if-changed={}", root.join("build.rs").display());
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

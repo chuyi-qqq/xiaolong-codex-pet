@@ -282,11 +282,12 @@ fn changing_tasks_keeps_fine_lines_visible() {
         let mut prev = detail(actor.draw(&art, Pose::Idle, 0, time, [0.; 2], 0.));
         for pose in [Pose::Type, Pose::Wait, Pose::Think, Pose::Type, Pose::Cheer] {
             let mut values = vec![];
-            for i in 0..=11 {
+            for i in 0..=20 {
                 time += 0.016;
                 values.push(detail(actor.draw(&art, pose, 16 * i, time, [0.; 2], 0.)));
             }
-            let end = values[11];
+            assert!(!actor.transitioning());
+            let end = values[20];
             let lowest = *values.iter().min().unwrap();
             assert!(
                 lowest * 100 >= prev.min(end) * 83,

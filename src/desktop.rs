@@ -63,6 +63,8 @@ fn fullscreen_on(owner: HWND, menu: HWND) -> bool {
 pub(super) struct Resident {
     manual: bool,
     full: bool,
+    quiet: bool,
+    shade: u8,
     sampled: Option<Instant>,
     hint: String,
     tray_check: Option<Instant>,
@@ -72,9 +74,29 @@ impl Resident {
     pub fn hidden(&self) -> bool {
         self.manual || self.full
     }
-    fn should_pause(&mut self, full: bool, avoid: bool) -> bool {
-        self.full = avoid && full;
+    fn mode(&mut self, full: bool, p: &Prefs) -> bool {
+        let auto = full && p.avoid_fullscreen;
+        self.quiet = p.game || (auto && p.fade_fullscreen);
+        self.full = auto && !self.quiet;
         self.hidden()
+    }
+    pub fn quiet(&self) -> bool {
+        self.quiet
+    }
+    pub fn fade(&mut self) -> (u8, u8) {
+        self.shade = if self.quiet {
+            (self.shade + 1).min(8)
+        } else {
+            self.shade.saturating_sub(1)
+        };
+        (255 - 21 * self.shade, 255 - 14 * self.shade)
+    }
+    pub fn delay(&self) -> Option<u32> {
+        match (self.quiet, self.shade) {
+            (true, 8) => Some(500),
+            (false, 0) => None,
+            _ => Some(32),
+        }
     }
     pub fn defer(&mut self) {
         self.sampled = None;
@@ -89,7 +111,7 @@ impl Resident {
         self.manual = true;
         self.tray_check = None;
     }
-    pub fn update(&mut self, hwnd: HWND, menu: HWND, avoid: bool) -> bool {
+    pub fn update(&mut self, hwnd: HWND, menu: HWND, prefs: &Prefs) -> bool {
         if self.manual {
             return true;
         }
@@ -98,7 +120,10 @@ impl Resident {
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(650))
         {
             self.sampled = Some(Instant::now());
-            return self.should_pause(avoid && fullscreen_on(hwnd, menu), avoid);
+            return self.mode(
+                prefs.avoid_fullscreen && !prefs.game && fullscreen_on(hwnd, menu),
+                prefs,
+            );
         }
         self.hidden()
     }
@@ -116,7 +141,7 @@ impl Resident {
             return true;
         }
         self.tray_check = Some(Instant::now());
-        let hint = hint(&snap.task, &snap.lines, prefs, self.hidden());
+        let hint = hint(&snap.task, &snap.lines, &snap.tasks, prefs, self.hidden());
         if self.hint == hint {
             return true;
         }
@@ -132,7 +157,13 @@ impl Resident {
     }
 }
 
-fn hint(task: &str, lines: &[String], p: &Prefs, hidden: bool) -> String {
+fn hint(
+    task: &str,
+    lines: &[String],
+    tasks: &[bridge::TaskRow],
+    p: &Prefs,
+    hidden: bool,
+) -> String {
     let mut first = String::from(tr("小珑", "XiaoLong"));
     if p.show_task && !task.is_empty() {
         first.push_str(" · ");
@@ -148,8 +179,19 @@ fn hint(task: &str, lines: &[String], p: &Prefs, hidden: bool) -> String {
             first.push_str(&format!(" · {title} {left}%"));
         }
     }
+    if p.titles_enabled() && p.local {
+        for row in tasks.iter().take(3) {
+            let entry = format!("\n{} · {}", status(row.state), row.name);
+            if first.encode_utf16().count() + entry.encode_utf16().count() > 96 {
+                break;
+            }
+            first.push_str(&entry);
+        }
+    }
     let action = if hidden {
         tr("左击恢复小珑", "Click to restore")
+    } else if p.game {
+        tr("左击退出游戏模式", "Click to exit game mode")
     } else if p.private {
         tr("隐私模式", "Privacy mode")
     } else {
@@ -212,36 +254,76 @@ mod tests {
     #[test]
     fn manual_hide_survives_leaving_fullscreen() {
         let mut r = Resident::default();
-        assert!(r.should_pause(true, true));
-        assert!(!r.should_pause(false, true));
-        assert!(!r.should_pause(true, false));
+        let mut p = Prefs {
+            fade_fullscreen: false,
+            ..Default::default()
+        };
+        assert!(r.mode(true, &p));
+        assert!(!r.mode(false, &p));
+        p.avoid_fullscreen = false;
+        assert!(!r.mode(true, &p));
         r.put_away();
-        assert!(r.should_pause(false, true));
+        assert!(r.mode(false, &p));
         r.restore();
         assert!(!r.hidden());
     }
     #[test]
+    fn game_fades_reversibly_and_respects_existing_settings() {
+        let mut p: Prefs =
+            serde_json::from_str(r#"{"avoid_fullscreen":true,"opacity":80}"#).unwrap();
+        let mut r = Resident::default();
+        assert!(!r.mode(true, &p) && r.quiet());
+        let mut alpha = (255, 255);
+        for _ in 0..8 {
+            let next = r.fade();
+            assert!(next.0 < alpha.0 && next.1 < alpha.1);
+            alpha = next;
+        }
+        assert_eq!(r.delay(), Some(500));
+        assert_eq!(r.fade(), (87, 143));
+        assert!(!r.mode(false, &p) && !r.quiet());
+        for _ in 0..8 {
+            r.fade();
+        }
+        assert_eq!(r.delay(), None);
+        assert_eq!(r.fade(), (255, 255));
+        assert_eq!(p.opacity, 80);
+        p.avoid_fullscreen = false;
+        assert!(!r.mode(true, &p) && !r.quiet());
+        p.game = true;
+        assert!(!r.mode(false, &p) && r.quiet());
+        assert!(!serde_json::to_string(&p).unwrap().contains("game"));
+    }
+    #[test]
     fn no_stale_or_unrequested_counters_in_tray() {
         let lines = ["Codex 快照".into(), "7 天 余 46% · 72:00:00".into()];
-        let s = hint("任务进行中", &lines, &Prefs::default(), true);
+        let rows = [bridge::TaskRow {
+            name: "渲染优化".into(),
+            state: "进行中",
+            elapsed_secs: None,
+            tokens: None,
+        }];
+        let s = hint("任务进行中", &lines, &rows, &Prefs::default(), true);
+        assert!(s.contains("渲染优化"));
         assert!(s.contains("周 46%") && s.contains("左击恢复") && !s.contains("5小时"));
         let safe = hint(
             "任务进行中",
             &lines,
+            &rows,
             &Prefs {
                 private: true,
                 ..Prefs::default()
             },
             false,
         );
-        assert!(!safe.contains('%') && safe.contains("隐私模式"));
+        assert!(!safe.contains('%') && safe.contains("隐私模式") && !safe.contains("渲染优化"));
         let p = Prefs {
             show_quota: false,
             show_task: false,
             ..Prefs::default()
         };
         assert_eq!(
-            hint("任务进行中", &lines, &p, false),
+            hint("任务进行中", &lines, &rows, &p, false),
             "小珑\n左击查看用量 · 右击设置"
         );
     }

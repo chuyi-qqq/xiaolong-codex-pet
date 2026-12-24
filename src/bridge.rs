@@ -236,7 +236,7 @@ impl Model {
             }
         };
         let mut started = (p.event == Event::UserPromptSubmit).then(Instant::now);
-        let mut session = None;
+        let mut session = p.session;
         let mut root = None;
         if let Some(i) = self.turns.iter().position(|t| t.id == p.turn) {
             let last = &self.turns[i];
@@ -254,7 +254,7 @@ impl Model {
                 next = Mood::Unknown;
             }
             started = last.started.or(started);
-            session = last.session;
+            session = last.session.or(session);
             root = last.root;
             self.turns.remove(i);
         }
@@ -277,25 +277,63 @@ impl Model {
             .iter()
             .filter(|t| t.active() && t.change.elapsed().as_secs() < 900)
     }
+    // Keep finished turns separate from the live count and exclude superseded
+    // turns in the same session, even when a late Stop arrives out of order.
+    fn roster(&self) -> (Vec<&Turn>, usize) {
+        let mut items: Vec<_> = self.visible().collect();
+        items.sort_unstable_by_key(|t| (t.mood != Mood::Approval, t.session.unwrap_or(t.id), t.id));
+        let active = items.len();
+        let mut recent: Vec<&Turn> = Vec::new();
+        for t in &self.turns {
+            if t.active() || t.change.elapsed().as_secs() >= if active == 0 { 1800 } else { 12 } {
+                continue;
+            }
+            if let Some(key) = t.session {
+                if items.iter().any(|live| live.session == Some(key)) {
+                    continue;
+                }
+                if let Some(i) = recent.iter().position(|r| r.session == Some(key)) {
+                    if recent[i].change >= t.change {
+                        continue;
+                    }
+                    recent.remove(i);
+                }
+            }
+            recent.push(t);
+            recent.sort_unstable_by_key(|r| std::cmp::Reverse(r.change));
+            recent.truncate(2);
+        }
+        if active == 0 {
+            if recent
+                .get(1)
+                .is_some_and(|t| t.change.elapsed().as_secs() >= 12)
+            {
+                recent.truncate(1);
+            }
+            if recent
+                .first()
+                .is_some_and(|r| self.turns.iter().any(|t| t.change > r.change))
+            {
+                recent.clear();
+            }
+        }
+        items.truncate(4);
+        items.extend(recent);
+        (items, active.saturating_sub(4))
+    }
     fn names_needed(&self) -> Vec<u64> {
-        if !self.titles_enabled || !self.local_enabled || self.visible().nth(1).is_none() {
+        if !self.titles_enabled || !self.local_enabled {
             return Vec::new();
         }
-        let mut ids: Vec<_> = self.visible().filter_map(|t| t.session).collect();
+        let mut ids: Vec<_> = self.roster().0.iter().filter_map(|t| t.session).collect();
         ids.sort_unstable();
         ids.dedup();
-        ids.truncate(8);
         ids
     }
     fn task_rows(&self) -> Vec<TaskRow> {
-        let mut items: Vec<_> = self.visible().collect();
-        if items.len() < 2 {
-            return Vec::new();
-        }
-        items.sort_by_key(|t| (t.mood != Mood::Approval, t.session.unwrap_or(t.id), t.id));
+        let (items, extra) = self.roster();
         let mut rows: Vec<_> = items
             .iter()
-            .take(4)
             .map(|t| {
                 let named = if self.titles_enabled && self.local_enabled {
                     self.titles
@@ -307,12 +345,25 @@ impl Model {
                 };
                 let code = (t.session.unwrap_or(t.id) % 10000) as u16;
                 TaskRow {
-                    elapsed_secs: t.started.map(|at| at.elapsed().as_secs()),
+                    elapsed_secs: t.started.map(|at| {
+                        if t.active() {
+                            at.elapsed()
+                        } else {
+                            t.change.saturating_duration_since(at)
+                        }
+                        .as_secs()
+                    }),
                     name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
                         Mood::Approval => "等确认",
                         Mood::Thinking => "思考中",
-                        _ => "进行中",
+                        Mood::Working => "进行中",
+                        Mood::Done if t.resolved => "已完成",
+                        Mood::Done => "已结束",
+                        Mood::Interrupted => "中断",
+                        Mood::Error if t.resolved => "失败",
+                        Mood::Error if t.label() == "请求异常" => "异常",
+                        _ => "待核实",
                     },
                     tokens: self
                         .per_task
@@ -341,12 +392,12 @@ impl Model {
                 row.name = format!("{index} · {}", row.name);
             }
         }
-        if items.len() > 4 {
+        if extra > 0 {
             rows.push(TaskRow {
-                name: if items.len() == 5 {
+                name: if extra == 1 {
                     crate::language::tr("另有 1 个任务", "1 more task").into()
                 } else {
-                    tr_format!("另有 {} 个任务", "{} more tasks", items.len() - 4)
+                    tr_format!("另有 {} 个任务", "{} more tasks", extra)
                 },
                 elapsed_secs: None,
                 state: "活跃",
@@ -460,10 +511,10 @@ impl Model {
                 .map(|at| at.elapsed().as_secs()),
             mood,
             active,
-            tasks: if active > 1 {
-                self.task_rows()
-            } else {
+            tasks: if assisting {
                 Vec::new()
+            } else {
+                self.task_rows()
             },
             task,
             tokens,
@@ -707,6 +758,7 @@ mod tests {
         Packet {
             event,
             turn,
+            session: None,
             outcome: None,
             tokens: None,
             request: None,
@@ -760,7 +812,58 @@ mod tests {
                     .all(|r| r.name.starts_with("任务 "))
         );
         m.apply(packet(Event::Stop, 121));
-        assert!(m.snapshot().tasks.is_empty())
+        let remaining = m.snapshot();
+        assert_eq!(remaining.active, 1);
+        assert_eq!(remaining.tasks[1].state, "已结束");
+        assert!(remaining.tasks[1].name.starts_with("任务 "));
+        m.turns[0].change -= Duration::from_secs(13);
+        assert_eq!(m.snapshot().tasks.len(), 1);
+    }
+    #[test]
+    fn named_turn_stays_identifiable_through_finish_and_restart() {
+        let mut m = Model {
+            local_enabled: true,
+            titles_enabled: true,
+            titles: vec![(17, "动画优化".into()), (18, "修复菜单".into())],
+            ..Default::default()
+        };
+        let mut start = packet(Event::UserPromptSubmit, 1);
+        start.session = Some(17);
+        m.apply(start);
+        assert_eq!(m.names_needed(), vec![17]);
+        assert_eq!(m.snapshot().tasks[0].name, "动画优化");
+        m.apply(packet(Event::PreToolUse, 2));
+        m.turns[0].session = Some(18);
+        m.apply(packet(Event::Stop, 1));
+        m.turns[0].resolved = true;
+        let partial = m.snapshot();
+        assert_eq!(partial.active, 1);
+        assert_eq!(partial.tasks[0].name, "修复菜单");
+        assert_eq!(partial.tasks[1].name, "动画优化");
+        assert_eq!(partial.tasks[1].state, "已完成");
+        assert_eq!(m.names_needed(), vec![17, 18]);
+        m.apply(packet(Event::Stop, 2));
+        m.turns[0].resolved = true;
+        m.turns[0].change -= Duration::from_secs(6);
+        m.turns[1].change -= Duration::from_secs(10);
+        let end = m.snapshot();
+        assert_eq!(end.active, 0);
+        assert_eq!(end.tasks.len(), 2);
+        assert_eq!(end.tasks[0].name, "修复菜单");
+        assert_eq!(end.tasks[0].state, "已完成");
+        assert!(end.usage.turn.is_none());
+        m.apply(packet(Event::PreToolUse, 3));
+        m.turns[0].session = Some(18);
+        assert_eq!(
+            m.snapshot()
+                .tasks
+                .iter()
+                .filter(|r| r.name == "修复菜单")
+                .count(),
+            1
+        );
+        m.turns.clear();
+        assert!(m.snapshot().tasks.is_empty());
     }
     #[test]
     fn similar_titles_keep_numbers_when_approval_moves_and_overflow_is_counted() {

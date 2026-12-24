@@ -26,6 +26,7 @@ pub enum Outcome {
 pub struct Packet {
     pub event: Event,
     pub turn: u64,
+    pub session: Option<u64>,
     pub request: Option<u64>,
     pub tokens: Option<u64>,
     pub outcome: Option<Outcome>,

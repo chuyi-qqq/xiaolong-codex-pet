@@ -23,6 +23,7 @@ pub struct Panel {
     hwnd: HWND,
     shown: Option<Visible>,
     passthrough: bool,
+    badge_alpha: u8,
     pub pinned: bool,
     pub animate: bool,
     motion: motion::Motion,
@@ -67,6 +68,7 @@ impl Panel {
             hwnd: null_mut(),
             shown: None,
             passthrough: false,
+            badge_alpha: 255,
             pinned: false,
             animate: false,
             motion: motion::Motion::default(),
@@ -184,6 +186,18 @@ impl Panel {
         }
         Button::Toggle
     }
+    pub fn dim_badge(&mut self, alpha: u8) {
+        if self.badge_alpha == alpha {
+            return;
+        }
+        self.badge_alpha = alpha;
+        if let (Some(state), Some(image)) = (&self.shown, &self.image) {
+            if state.mode == Mode::Badge && !image.present(self.hwnd, state.position, alpha) {
+                self.hide();
+            }
+        }
+    }
+
     pub fn set_passthrough(&mut self, on: bool) {
         if self.passthrough == on {
             return;
@@ -217,6 +231,19 @@ impl Panel {
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
                 ) != 0
+        }
+    }
+
+    // Time and token counters belong to the expanded card, not the badge.
+    pub fn badge_tasks(&mut self, tasks: &[TaskRow]) {
+        if self.tasks.len() != tasks.len()
+            || self
+                .tasks
+                .iter()
+                .zip(tasks)
+                .any(|(a, b)| a.name != b.name || a.state != b.state)
+        {
+            self.tasks(tasks);
         }
     }
 
@@ -367,11 +394,16 @@ impl Panel {
             self.motion.reset()
         }
         let (pos, a) = self.motion.frame(position, dpi as f32 / 96.);
+        let a = if mode == Mode::Badge {
+            self.badge_alpha
+        } else {
+            a
+        };
         if !layer.present(self.hwnd, pos, a) {
             self.hide();
             return;
         }
-        self.image = detail.then_some(layer);
+        self.image = (mode != Mode::Show).then_some(layer);
         unsafe {
             if SetWindowPos(
                 self.hwnd,
@@ -974,7 +1006,7 @@ fn card_content(
         if !tasks.is_empty() {
             let top = view.detail_top();
             labels.push(make(
-                tr("活跃会话", "Active sessions"),
+                tr("任务会话", "Sessions"),
                 [37, top + 15, 150, 11],
                 12,
                 true,
@@ -1017,11 +1049,7 @@ fn card_content(
                     [208, y, 256, 11],
                     11,
                     false,
-                    if r.state == "等确认" {
-                        [145, 77, 12]
-                    } else {
-                        LILAC
-                    },
+                    row_style(r.state).1,
                 ));
                 labels.push(
                     make(&number(r.tokens, 8), [256, y, 315, 11], 11, true, INK).align_right(),
@@ -1034,7 +1062,11 @@ fn card_content(
             view.detail_top() + offset,
             usage,
             runtime,
-            !tasks.is_empty(),
+            tasks
+                .iter()
+                .filter(|r| matches!(r.state, "进行中" | "思考中" | "等确认"))
+                .nth(1)
+                .is_some(),
         );
         let y = view.detail_top() + offset + 310;
         labels.push(make(
@@ -1346,7 +1378,7 @@ impl Mark {
     fn task(task: &str) -> Self {
         if matches!(task, "已完成" | "任务已完成" | "完成") {
             Self::Done
-        } else if task == "状态待确认" {
+        } else if matches!(task, "状态待确认" | "待核实") {
             Self::Missing
         } else if task.contains("确认") || task.contains("审批") || task.contains("授权") {
             Self::Review
@@ -1465,7 +1497,23 @@ fn roster_height(tasks: &[TaskRow]) -> i32 {
         35 + 26 * tasks.len() as i32
     }
 }
+fn row_style(state: &str) -> (u32, Ink) {
+    match Mark::task(state) {
+        Mark::Review => (0xffead1, Mark::Review.ink()),
+        Mark::Done => (0xd9f7ee, Mark::Done.ink()),
+        Mark::Rest | Mark::Missing => (0xeeeaf5, DETAIL),
+        Mark::Issue => (0xffe4ea, ROSE),
+        _ if state == "思考中" => (0xfbe5ef, ROSE),
+        _ => (0xeee8ff, LILAC),
+    }
+}
 fn render_roster(dpi: u32, work_width: i32, tasks: &[TaskRow], lines: &[String]) -> Option<Layer> {
+    if let [row] = tasks {
+        let mut parts = badge_parts(row.state, lines);
+        parts[0].1.push_str(" · ");
+        parts[0].1.push_str(&row.name);
+        return pill(dpi, work_width, &parts);
+    }
     let limits = badge_parts("", lines);
     let width = 244;
     let rows = tasks.len() as i32;
@@ -1512,13 +1560,7 @@ fn render_roster(dpi: u32, work_width: i32, tasks: &[TaskRow], lines: &[String])
     for (i, row) in tasks.iter().enumerate() {
         let y = 26 + i as i32 * 28;
         let status = Mark::task(row.state);
-        let (tint, ink) = if status == Mark::Review {
-            (0xffead1, [142, 71, 15])
-        } else if row.state == "思考中" {
-            (0xfbe5ef, ROSE)
-        } else {
-            (0xeee8ff, LILAC)
-        };
+        let (tint, ink) = row_style(row.state);
         if i > 0 {
             canvas.fill(
                 &rounded(37., y as f32 - 14., 128., 0.7, 0.35)?,
@@ -1582,7 +1624,9 @@ fn render_roster(dpi: u32, work_width: i32, tasks: &[TaskRow], lines: &[String])
 }
 
 fn render_badge(dpi: u32, work_width: i32, task: &str, lines: &[String]) -> Option<Layer> {
-    let items = badge_parts(task, lines);
+    pill(dpi, work_width, &badge_parts(task, lines))
+}
+fn pill(dpi: u32, work_width: i32, items: &[(Mark, String)]) -> Option<Layer> {
     if items.is_empty() {
         return None;
     }
@@ -1598,9 +1642,9 @@ fn render_badge(dpi: u32, work_width: i32, task: &str, lines: &[String]) -> Opti
     let mut labels = Vec::with_capacity(items.len());
     let mut marks = Vec::with_capacity(items.len());
     let mut left = 26;
-    for (mark, caption) in items {
+    for &(mark, ref caption) in items {
         let mut label = Label::create(
-            &caption,
+            caption,
             font_scale,
             [left + 14, 24, left + 220, 11],
             13,
@@ -1619,7 +1663,7 @@ fn render_badge(dpi: u32, work_width: i32, task: &str, lines: &[String]) -> Opti
     if width > work_width {
         let reduced = (work_width as f32 * 96. / w).floor() as u32;
         return if reduced >= 48 && reduced < dpi {
-            render_badge(reduced, work_width, task, lines)
+            pill(reduced, work_width, items)
         } else {
             None
         };
@@ -2207,8 +2251,8 @@ fn chrome(
             let top = view.detail_top() as f32;
             for (i, row) in tasks.iter().enumerate() {
                 let y = top + 41. + i as f32 * 26.;
-                let tint = if row.state == "等确认" {
-                    0xffecd5
+                let tint = if Mark::task(row.state) != Mark::Busy {
+                    row_style(row.state).0
                 } else if i % 2 == 0 {
                     0xf0ebff
                 } else {
@@ -2420,7 +2464,22 @@ mod tests {
         }
         let mut values = [1_234_567, 0, 3_000_000, 1_200, 1_000, 800, 200, 50, 1_500].map(Some);
         values[1] = None;
+        let mut recent = tasks.clone();
+        recent[0].state = "已完成";
+        recent.rotate_left(1);
         for (name, mut layer) in [
+            (
+                "single",
+                render_roster(144, 1920, &tasks[1..2], &lines).unwrap(),
+            ),
+            (
+                "finished",
+                render_roster(144, 1920, &recent[2..], &lines).unwrap(),
+            ),
+            (
+                "partial",
+                render_roster(144, 1920, &recent, &lines).unwrap(),
+            ),
             ("badge", render_roster(144, 1920, &tasks, &lines).unwrap()),
             (
                 "two",

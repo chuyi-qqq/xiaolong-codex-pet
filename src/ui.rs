@@ -112,6 +112,9 @@ struct Prefs {
     roam: bool,
     topmost: bool,
     avoid_fullscreen: bool,
+    fade_fullscreen: bool,
+    #[serde(skip)]
+    game: bool,
     eco: bool,
     opacity: u8,
     language: Language,
@@ -141,6 +144,8 @@ impl Default for Prefs {
             roam: true,
             topmost: true,
             avoid_fullscreen: true,
+            fade_fullscreen: true,
+            game: false,
             eco: false,
             opacity: 100,
             language: Language::System,
@@ -706,7 +711,7 @@ impl Scene {
         }
     }
     fn tip(&mut self, text: &str) {
-        if self.popup.is_open() || self.resident.hidden() {
+        if self.popup.is_open() || self.resident.hidden() || self.resident.quiet() {
             return;
         }
         self.panel.pinned = false;
@@ -737,12 +742,16 @@ impl Scene {
         if self.card.is_some() && !self.panel.moving() {
             self.panel.animate = !self.prefs.eco && motion::enabled();
         }
-        self.panel.tasks(&snap.tasks);
-        let total = if snap.tasks.is_empty() {
+        self.panel
+            .tasks(if self.prefs.private { &[] } else { &snap.tasks });
+        let total = if snap.active <= 1 {
             u.turn
+        } else if snap.active > 4 {
+            None
         } else {
             snap.tasks
                 .iter()
+                .take(snap.active)
                 .try_fold(0u64, |sum, t| sum.checked_add(t.tokens?))
         };
         self.panel.detail(
@@ -918,9 +927,20 @@ impl Scene {
             self.reconnect_tray();
         }
         if !self.popup.is_open() && self.drag.is_none() {
-            let hidden =
-                self.resident
-                    .update(self.hwnd, self.popup.hwnd, self.prefs.avoid_fullscreen);
+            let was_quiet = self.resident.quiet();
+            let hidden = self
+                .resident
+                .update(self.hwnd, self.popup.hwnd, &self.prefs);
+            if was_quiet != self.resident.quiet() {
+                self.sync_pass();
+                self.idle_since = now;
+                if self.resident.quiet() {
+                    self.hide();
+                    self.demo = None;
+                    self.anim = None;
+                    self.actor = art::Animator::default();
+                }
+            }
             if hidden {
                 self.suspend();
                 return;
@@ -929,7 +949,10 @@ impl Scene {
                 self.reveal();
             }
         }
-        self.apply_skin();
+        let quiet = self.resident.quiet();
+        if !quiet {
+            self.apply_skin();
+        }
         if self.card.is_some() && self.panel.hovered(cursor()) {
             let grace = now + Duration::from_secs(4);
             self.card = self.card.map(|end| end.max(grace));
@@ -953,14 +976,17 @@ impl Scene {
                 mood,
                 Mood::Approval | Mood::Done | Mood::Error | Mood::Interrupted | Mood::Unknown
             ) {
-                if self.card.is_none() && !self.popup.is_open() {
+                if self.card.is_none()
+                    && !self.popup.is_open()
+                    && (snap.tasks.is_empty() || !self.prefs.show_task || self.prefs.private)
+                {
                     self.tip(if mood == Mood::Done && snap.task == "任务已完成" {
                         status(&snap.task)
                     } else {
                         state(mood).1
                     })
                 }
-                if !self.prefs.mute && matches!(mood, Mood::Approval | Mood::Done) {
+                if !quiet && !self.prefs.mute && matches!(mood, Mood::Approval | Mood::Done) {
                     unsafe {
                         MessageBeep(MB_ICONINFORMATION);
                     }
@@ -992,7 +1018,7 @@ impl Scene {
         }
         let busy = self.demo.is_some() || self.anim.is_some() || self.drag.is_some();
         let pause = self.popup.is_open() || self.card.is_some() || self.bubble.is_some();
-        if busy || pause || pose != Pose::Idle {
+        if quiet || busy || pause || pose != Pose::Idle {
             self.idle_since = now;
         } else if self.prefs.lively {
             (pose, elapsed) = art::idle(self.idle_since.elapsed().as_millis() as u64);
@@ -1064,7 +1090,26 @@ impl Scene {
                 _ => 24,
             }
         };
-        if self.last_pose != pose || self.last_draw.elapsed().as_millis() >= wait {
+        let (opacity, badge_alpha) = self.resident.fade();
+        self.badge.dim_badge(badge_alpha);
+        if quiet {
+            // Keep the DIB and the badge in the compositor. During play only a
+            // task change requires a fresh portrait, even on a fast monitor.
+            let alpha = desktop::alpha(self.prefs.opacity, false).min(opacity);
+            let changed = self.last_pose != pose
+                || self.placed.x != self.pos.x
+                || self.placed.y != self.pos.y;
+            if changed {
+                self.placed = self.pos;
+                self.surface
+                    .upload(&self.art.draw_live(pose, 0, 0., [0.; 2]));
+                self.last_pose = pose;
+            }
+            if changed || self.alpha != alpha {
+                self.alpha = alpha;
+                self.surface.display_alpha(self.hwnd, self.placed, alpha);
+            }
+        } else if self.last_pose != pose || self.last_draw.elapsed().as_millis() >= wait {
             if self.drag.is_none() && !self.popup.is_open() && self.card.is_none() {
                 let delta = if self.prefs.roam || busy {
                     art::travel(pose, elapsed)
@@ -1097,7 +1142,7 @@ impl Scene {
                 &[]
             };
             self.badge
-                .tasks(if self.prefs.show_task && !self.prefs.private {
+                .badge_tasks(if self.prefs.show_task && !self.prefs.private {
                     &snap.tasks
                 } else {
                     &[]
@@ -1111,7 +1156,9 @@ impl Scene {
             SetTimer(
                 self.hwnd,
                 1,
-                if self.actor.transitioning() {
+                if let Some(delay) = self.resident.delay() {
+                    delay
+                } else if self.actor.transitioning() {
                     if self.prefs.eco {
                         40
                     } else {
@@ -1217,6 +1264,7 @@ impl Scene {
             self.hide()
         }
         match id {
+            1 | 2 if self.resident.quiet() => {}
             1 | 2 if self.prefs.private => {
                 self.tip(tr("隐私模式已开启", "Privacy mode is on"));
             }
@@ -1346,6 +1394,7 @@ impl Scene {
                 };
                 *toggle = !*toggle;
                 self.bridge.set_titles(self.prefs.titles_enabled());
+                self.resident.reset_hint();
                 self.persist();
             }
             25 => {
@@ -1407,9 +1456,20 @@ impl Scene {
                 self.persist();
             }
             51 => {
-                self.prefs.avoid_fullscreen = !self.prefs.avoid_fullscreen;
+                if !self.prefs.avoid_fullscreen {
+                    self.prefs.avoid_fullscreen = true;
+                    self.prefs.fade_fullscreen = true;
+                } else if self.prefs.fade_fullscreen {
+                    self.prefs.fade_fullscreen = false;
+                } else {
+                    self.prefs.avoid_fullscreen = false;
+                }
                 self.resident.defer();
                 self.persist();
+            }
+            59 => {
+                self.prefs.game = !self.prefs.game && self.in_tray;
+                self.resident.defer();
             }
             52 => {
                 self.prefs.eco = !self.prefs.eco;
@@ -1506,6 +1566,8 @@ impl Scene {
         self.resident.reset_hint();
         if !self.in_tray {
             self.prefs.locked = false;
+            self.prefs.game = false;
+            self.resident.defer();
             self.sync_pass();
             if self.resident.hidden() {
                 self.reveal()
@@ -1524,9 +1586,10 @@ impl Scene {
         );
     }
     fn sync_pass(&mut self) {
-        toggle_pass(self.hwnd, self.prefs.locked);
-        self.badge.set_passthrough(self.prefs.locked);
-        self.panel.set_passthrough(self.prefs.locked);
+        let pass = self.prefs.locked || self.resident.quiet();
+        toggle_pass(self.hwnd, pass);
+        self.badge.set_passthrough(pass);
+        self.panel.set_passthrough(pass);
     }
     fn pump(&mut self) -> Result<(), String> {
         unsafe {
@@ -1647,6 +1710,9 @@ impl Scene {
                             self.popup.hide();
                             if self.resident.hidden() {
                                 self.reveal();
+                            } else if self.resident.quiet() {
+                                self.prefs.game = false;
+                                self.resident.defer();
                             } else {
                                 self.command(1);
                             }
@@ -1875,6 +1941,18 @@ fn check_render(root: PathBuf) -> Result<(), String> {
         ];
         note.badge(rect, 96, Some("任务进行中"), &weekly);
         let badge_hit = card_hit(&mut note, hwnd);
+        note.badge_tasks(&[bridge::TaskRow {
+            name: "面板排版".into(),
+            state: "已完成",
+            elapsed_secs: Some(95),
+            tokens: Some(82),
+        }]);
+        note.badge(rect, 96, Some("任务已完成"), &weekly);
+        note.dim_badge(143);
+        let game_hit = card_hit(&mut note, hwnd);
+        note.dim_badge(255);
+        let game_restored = card_hit(&mut note, hwnd);
+        note.tasks(&[]);
         note.detail(rect, 96, "任务进行中", &weekly, [Some(111); 9], false);
         let detail_hit = card_hit(&mut note, hwnd);
         note.tasks(&[
@@ -1897,11 +1975,20 @@ fn check_render(root: PathBuf) -> Result<(), String> {
         let roster_hit = card_hit(&mut note, hwnd);
         drop(note);
         DestroyWindow(hwnd);
-        let v = serde_json::json!({"hook_process":true,"frames":frames,"hit":hit,"clear":outside,"pass":pass, "badge_hit_and_lock":badge_hit, "detail_hit_and_lock":detail_hit, "multi_hit_and_lock":multi_hit, "roster_hit_and_lock":roster_hit});
+        let v = serde_json::json!({"hook_process":true,"frames":frames,"hit":hit,"clear":outside,"pass":pass, "game_hit_and_lock":game_hit,"game_restore":game_restored,"badge_hit_and_lock":badge_hit, "detail_hit_and_lock":detail_hit, "multi_hit_and_lock":multi_hit, "roster_hit_and_lock":roster_hit});
         let mut out = fs::File::create_new(root.join("checks.json")).map_err(|e| e.to_string())?;
         out.write_all(v.to_string().as_bytes())
             .map_err(|e| e.to_string())?;
-        if !hit || !outside || !pass || !badge_hit || !detail_hit || !multi_hit || !roster_hit {
+        if !hit
+            || !outside
+            || !pass
+            || !game_hit
+            || !game_restored
+            || !badge_hit
+            || !detail_hit
+            || !multi_hit
+            || !roster_hit
+        {
             return Err("窗口命中测试未通过".into());
         }
     }

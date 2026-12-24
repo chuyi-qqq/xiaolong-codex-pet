@@ -14,7 +14,7 @@ Windows x64　·　Rust　·　English / 简体中文　·　No extra sign-in
 
 </div>
 
-XiaoLong follows bubbles, draws a heart in the stars and naps while you work. When Codex gets busy, she pulls out a keyboard. A badge above her head shows active tasks and puts requests for approval first.
+XiaoLong follows bubbles, draws a heart in the stars and naps while you work. When Codex gets busy, she pulls out a keyboard. Her eyes move first, then her sleeves lift and the keyboard unfolds. The badge shows the session name beside its state, even when only one task is running.
 
 ## Get started
 
@@ -26,7 +26,7 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 <tr><th>Day</th><th>Night</th></tr>
 <tr><td><img src="docs/media/day-en.png" width="302" alt="XiaoLong's light menu with the English option selected"></td><td><img src="docs/media/night-en.png" width="302" alt="XiaoLong's dark menu"></td></tr>
 <tr><th>Task badge</th><th>Usage details</th></tr>
-<tr><td valign="top"><img src="docs/media/tasks-en.png" width="275" alt="Three sample sessions with separate statuses"><br><br>Click the badge to see elapsed time and token counts by task. The list collapses when only one task remains.<br><br>All screenshots use simulated data.</td><td><img src="docs/media/usage-en.png" width="302" alt="Weekly quota, per-task tokens, cache hit rate and average output"></td></tr>
+<tr><td valign="top"><img src="docs/media/tasks-en.png" width="275" alt="Three sample sessions with separate statuses"><br><br>Click the badge to see elapsed time and token counts by task. Finished sessions stay briefly beside active ones.<br><br>All screenshots use simulated data.</td><td><img src="docs/media/usage-en.png" width="302" alt="Weekly quota, per-task tokens, cache hit rate and average output"></td></tr>
 </table>
 
 | To | Try |
@@ -42,14 +42,17 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 | Launch with Codex | **Codex → Launch with Codex** adds a per-user watcher after confirmation |
 | Open both once | Run **start-together.exe** with the Microsoft Store version of Codex |
 | Choose install and data folders | Run **pet-setup.exe**. Windows registration and hooks are optional |
+| Play a game | **Desktop → Full screen** cycles through fade, hide and unchanged. Fade lets clicks through and reuses a still frame. For windowed games, toggle **Game mode** for this run. Right-click the tray to change it |
 | Bring her back | Leave full screen or click the tray icon. Right-click the tray icon to unlock click-through |
+
+Borderless full screen on the same monitor activates fade by default. XiaoLong stops roaming, mutes alerts and redraws the character only when her pose changes. A game using exclusive full screen may cover desktop windows.
 
 ## What the numbers mean
 
 - XiaoLong runs on its own. By default it reads the tails and new events of up to four recent local Codex session files. Turn this off under **Codex**. The pet makes no model calls or online quota requests.
 - Privacy mode keeps the task status visible if enabled. It stops title lookup and hides usage on the menu, badge, detail card and tray. Local usage tracking continues unless you turn it off under **Codex**.
 - Elapsed time includes waiting for approval. A missing start event leaves the clock blank or marked **—**.
-- When multiple tasks are active, XiaoLong can match titles from the last 128 KiB of local `session_index.jsonl`. Names are on by default and may contain private information. Missing or filtered titles fall back to task numbers. The badge lists up to four tasks and counts the rest.
+- For active and recently finished tasks, XiaoLong can match titles from the last 128 KiB of local `session_index.jsonl`. Names are on by default and may contain private information. Missing or filtered titles fall back to task numbers. The badge lists up to four active tasks, with approvals first, and counts the rest. Up to two recent results can remain for 12 seconds. When everything stops, the last result can stay for up to 30 minutes. The name identifies the conversation. Commands stay private.
 - Events may be incomplete or delayed. A finished turn does not guarantee passing tests. Review approval requests in Codex.
 - The card shows only quota windows reported by a valid local snapshot. Weekly tokens count observed changes since Monday at local midnight. Restarts and missing records can lower totals. Output speed averages the last 60 seconds, including reasoning and wait time. Cache hits are percentages. **—** means unknown.
 - Launching the pet leaves hooks alone. Optional local hook forwarding requires preview and confirmation in setup, followed by manual trust in Codex. Keep settings, backups, session files and the `data/` directory private.

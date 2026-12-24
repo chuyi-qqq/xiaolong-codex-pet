@@ -26,6 +26,9 @@ pub(super) fn surface(c: u32) -> u32 {
         0xe4d9fb => 0x514371,
         0xffead1 | 0xffecd5 => 0x50382e,
         0xe3edfe => 0x303f62,
+        0xd9f7ee => 0x20453f,
+        0xffe4ea => 0x53344e,
+        0xeeeaf5 => 0x37304c,
         0xfbe5ef | 0xffe9f0 | 0xf7e2ef | 0xfce6ef | 0xf8e3f0 => 0x53344e,
         0xfff1f6 | 0xfff5f6 | 0xf3e7f7 => 0x3c293f,
         0xf6f3ff | 0xfbf6ff | 0xf1edf6 | 0xf2edfc => 0x302d47,
@@ -82,6 +85,16 @@ mod tests {
         };
         for night in [false, true] {
             set(night);
+            for (bg, fg) in [
+                (0xd9f7ee, [18, 102, 82]),
+                (0xffe4ea, [163, 54, 101]),
+                (0xeeeaf5, [85, 76, 111]),
+            ] {
+                let [_, r, g, b] = surface(bg).to_be_bytes();
+                let a = luma([r, g, b]);
+                let b = luma(ink(fg));
+                assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5);
+            }
             for bg in [0xfffffe, 0xf8f5ff, 0xffedf5] {
                 let [_, r, g, b] = surface(bg).to_be_bytes();
                 let a = luma([r, g, b]);

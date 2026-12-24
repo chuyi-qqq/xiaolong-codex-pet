@@ -5,12 +5,12 @@ use tiny_skia::*;
 
 type Point = (i32, i32);
 
-struct Part {
+pub(super) struct Part {
     image: Pixmap,
     origin: (f32, f32),
 }
 impl Part {
-    fn cut(source: &Pixmap, points: &[Point]) -> Self {
+    pub(super) fn cut(source: &Pixmap, points: &[Point]) -> Self {
         let s = source.width() as f32 / 627.;
         let mut b = PathBuilder::new();
         b.move_to(points[0].0 as f32, points[0].1 as f32);
@@ -38,7 +38,7 @@ impl Part {
             origin: (bounds.x() as f32, bounds.y() as f32),
         }
     }
-    fn draw(&self, out: &mut Pixmap, joint: Transform, opacity: f32) {
+    pub(super) fn draw(&self, out: &mut Pixmap, joint: Transform, opacity: f32) {
         let scale = out.width() as f32 / 627.;
         let mut tr = joint;
         tr.tx *= scale;

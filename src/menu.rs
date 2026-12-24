@@ -800,8 +800,14 @@ impl Sheet {
                 self.row(
                     51,
                     141.,
-                    tr("全屏时自动隐藏", "Hide in full screen"),
-                    Some(p.avoid_fullscreen),
+                    if !p.avoid_fullscreen {
+                        tr("全屏时 · 保持原样", "Full screen · Unchanged")
+                    } else if p.fade_fullscreen {
+                        tr("全屏时 · 淡显穿透", "Full screen · Fade and pass clicks")
+                    } else {
+                        tr("全屏时 · 自动隐藏", "Full screen · Hide")
+                    },
+                    None,
                 );
                 self.row(52, 181., tr("节能动画", "Save power"), Some(p.eco));
                 self.line(&[[39., 207.], [297., 207.]], 0xe6def4, 1.);
@@ -834,9 +840,14 @@ impl Sheet {
                         },
                     );
                 }
-                self.line(&[[39., 311.], [297., 311.]], 0xe6def4, 1.);
-                self.row(7, 340., tr("回到主屏幕", "Return to main screen"), None);
-                self.row(54, 383., tr("收进托盘", "Hide in tray"), None);
+                self.row(
+                    59,
+                    312.,
+                    tr("游戏模式 · 本次运行", "Game mode · This session"),
+                    Some(p.game),
+                );
+                self.row(7, 352., tr("回到主屏幕", "Return to main screen"), None);
+                self.row(54, 392., tr("收进托盘", "Hide in tray"), None);
             }
             _ => {
                 self.back(
@@ -870,7 +881,7 @@ impl Sheet {
                 self.row(
                     53,
                     281.,
-                    tr("多任务显示会话名", "Show names for multiple tasks"),
+                    tr("显示任务会话名", "Show session names"),
                     Some(p.show_names),
                 );
                 self.line(&[[39., 301.], [297., 301.]], 0xe6def4, 1.);
@@ -1233,7 +1244,7 @@ impl Popup {
                 self.draw(p);
                 None
             }
-            4 | 6 | 25..=29 | 50..=53 | 55 | 58 | 60..=63 | 70..=72 => Some(action),
+            4 | 6 | 25..=29 | 50..=53 | 55 | 58..=63 | 70..=72 => Some(action),
             _ => {
                 self.hide();
                 Some(action)
@@ -1295,7 +1306,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(click(&mut popup, 104, &p), None);
             assert_eq!(popup.tab, 104);
-            for id in [50, 51, 52, 60, 61, 62, 63] {
+            for id in [50, 51, 52, 59, 60, 61, 62, 63] {
                 assert_eq!(click(&mut popup, id, &p), Some(id));
                 assert!(popup.active);
             }
