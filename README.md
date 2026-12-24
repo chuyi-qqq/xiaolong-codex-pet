@@ -22,6 +22,8 @@ Download the **windows-x64.zip** asset from [Releases](https://github.com/chuyi-
 
 Right-click XiaoLong and pick **System**, **简体中文** or **English** at the bottom. System uses Simplified Chinese for Chinese Windows display languages and English elsewhere. Your choice takes effect immediately and stays on this PC. Session titles keep their original text.
 
+All task names, quota values and token counts in these previews are fictional. The app renders them from test data.
+
 <table>
 <tr><th>Day</th><th>Night</th></tr>
 <tr><td><img src="docs/media/day-en.png" width="302" alt="XiaoLong's light menu with the English option selected"></td><td><img src="docs/media/night-en.png" width="302" alt="XiaoLong's dark menu"></td></tr>
