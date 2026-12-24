@@ -581,6 +581,7 @@ struct Scene {
     clock: Instant,
     gaze: [f32; 2],
     greeting: motion::Greeting,
+    tail_hover: motion::TailHover,
     touches: usize,
     petted: Instant,
     popup: Popup,
@@ -854,7 +855,15 @@ impl Scene {
                 pose,
                 Pose::Fly | Pose::Hop | Pose::Nap | Pose::Wave | Pose::Cheer
             );
-        if self.greeting.observe(t, x, y + 0.36, idle) {
+        let near_tail = idle
+            && self.art.is_builtin()
+            && matches!(pose, Pose::Idle | Pose::Listen | Pose::Sway)
+            && self.actor.over_tail(x + 0.55, y + 0.36);
+        let away = x.abs() > 0.65 || !(-0.43..0.72).contains(&y);
+        if self.tail_hover.observe(t, near_tail, away) {
+            self.anim = Some((Pose::TailTap, Instant::now(), art::TAIL_TAP_MS));
+            self.petted = Instant::now();
+        } else if self.greeting.observe(t, x, y + 0.36, idle) {
             self.anim = Some((Pose::Wave, Instant::now(), art::WAVE_MS));
             self.petted = Instant::now();
         }
@@ -1009,6 +1018,9 @@ impl Scene {
                         Pose::Cheer => tr("演示 · 这轮完成啦", "Demo · Celebrating"),
                         Pose::Drag => tr("演示 · 被拎起来啦", "Demo · Picked up"),
                         Pose::Land => tr("演示 · 落地", "Demo · Landing"),
+                        Pose::Listen => tr("演示 · 侧耳听", "Demo · Listening"),
+                        Pose::Groom => tr("演示 · 揉揉脸", "Demo · Rubbing her cheek"),
+                        Pose::TailTap => tr("演示 · 逗尾巴", "Demo · Playing with her tail"),
                         Pose::Wave => tr("演示 · 挥挥手", "Demo · Waving"),
                         Pose::Hug => tr("演示 · 抱尾巴", "Demo · Tail hug"),
                         Pose::Nap => tr("演示 · 打个盹", "Demo · Napping"),
@@ -1359,6 +1371,9 @@ impl Scene {
                     tr("已关闭近期用量快照", "Local usage disabled")
                 });
             }
+            64 => self.short_action(Pose::Listen, art::LISTEN_MS),
+            65 => self.short_action(Pose::Groom, art::GROOM_MS),
+            66 => self.short_action(Pose::TailTap, art::TAIL_TAP_MS),
             56 => self.short_action(Pose::Bubbles, art::BUBBLES_MS),
             57 => self.short_action(Pose::Constellation, art::CONSTELLATION_MS),
             49 => self.short_action(Pose::Blossom, art::BLOSSOM_MS),
@@ -1733,6 +1748,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
                 clock: now,
                 gaze: [0.; 2],
                 greeting: motion::Greeting::default(),
+                tail_hover: motion::TailHover::default(),
                 touches: 0,
                 petted: now,
                 popup: Popup::new(hwnd),

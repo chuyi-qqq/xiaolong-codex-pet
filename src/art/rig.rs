@@ -1,5 +1,8 @@
 //! Perspective projection of an articulated relief mesh, using premultiplied texture samples.
-use super::{smooth, Pose};
+use super::{
+    blend::{Guide, Landmarks, Offset},
+    smooth, Pose,
+};
 use tiny_skia::{Pixmap, Transform};
 
 const GRID: usize = 32;
@@ -22,6 +25,7 @@ struct Bones {
     t: f32,
     strength: f32,
     desk: bool,
+    ear: [f32; 2],
 }
 
 impl Bones {
@@ -54,6 +58,19 @@ impl Bones {
         let lag = (y - 230.) * 0.005;
         px += self.strength * hair * (10. * (2.33 * t - lag).sin() + 6. * (1.24 * t - lag).sin());
         py += self.strength * hair * (5.5 * (2.3 * t - lag).cos() - self.breath * 0.7);
+        // Rotate the ear tips around their roots. The head keeps its silhouette.
+        let (side, ear, root, base) = if x < 360. {
+            (-1., self.ear[0], 293., 246.)
+        } else {
+            (1., self.ear[1], 468., 223.)
+        };
+        if ear > 0. {
+            let tip = smooth((side * (x - root) + 8.) / 40.)
+                * smooth((65. - (y - base).abs()) / 37.)
+                * smooth((83. - (x - root).abs()) / 28.);
+            py -= tip * ear * 15.;
+            px -= tip * side * ear * 3.;
+        }
         // Two travelling phases run down the tail from the hand to the raised heart tip.
         let tip =
             smooth((x - 440.) / 104.) * smooth((y - 283.) / 65.) * (1. - smooth((y - 442.) / 64.));
@@ -152,10 +169,13 @@ pub(super) fn draw(
     out: &mut Pixmap,
     src: &Pixmap,
     tr: Transform,
-    pose: Pose,
-    t: f32,
+    sample: super::Sample,
     look: [f32; 2],
-) -> super::Landmarks {
+    guide: Option<Guide>,
+) -> Landmarks {
+    let pose = sample.pose;
+    let t = sample.clock;
+    let act = super::play::Acting::at(pose, sample.ms as f32 * 0.001);
     let strength = match pose {
         Pose::Type => 0.79,
         Pose::Think | Pose::Wait => 0.46,
@@ -170,26 +190,69 @@ pub(super) fn draw(
     let attention = if pose == Pose::Type { 0.31 } else { strength };
     let air = (t * 1.96).sin();
     let bones = Bones {
-        lean: attention * (5.5 * settle + 2.7 * look[0]),
-        shoulder: attention * (5.6 * settle + 1.8 * (t * 2.3 - 0.64).sin()),
-        flick: attention
-            * (0.24 * pulse(4.51, 0.44) - 0.15 * pulse(4.97, 0.51) + 0.22 * pulse(11.95, 0.6)),
+        ear: act.ear,
+        lean: act.tilt * 25. + attention * (5.5 * settle + 2.7 * look[0]),
+        shoulder: act.tilt * 48. + attention * (5.6 * settle + 1.8 * (t * 2.3 - 0.64).sin()),
+        flick: act.tail
+            + attention
+                * (0.24 * pulse(4.51, 0.44) - 0.15 * pulse(4.97, 0.51) + 0.22 * pulse(11.95, 0.6)),
         yaw: (strength * (0.155 * look[0] + 0.042 * (t * 1.55).sin())).sin_cos(),
         pitch: (strength * (0.126 * look[1] + 0.019 * (t * 2.56).sin()) + 0.124 * nod * attention)
             .sin_cos(),
-        tilt: (strength * (0.076 * look[0] + 0.027 * (1.71 * t).sin() + 0.096 * settle)).sin_cos(),
-        breath: (4.2 * air + 0.78 * air * air + 1.4 * (t * 1.26).sin()) * strength
+        tilt: (act.tilt + strength * (0.076 * look[0] + 0.027 * (1.71 * t).sin() + 0.096 * settle))
+            .sin_cos(),
+        breath: act.lift + (4.2 * air + 0.78 * air * air + 1.4 * (t * 1.26).sin()) * strength
             - 3.7 * nod * attention,
         t,
         strength,
         desk: pose == Pose::Type,
     };
+    let n = out.width() as f32;
+    let index = match pose {
+        Pose::Type => 2,
+        Pose::Think => 5,
+        Pose::Wait => 3,
+        _ => 0,
+    };
+    let at = Landmarks::new(index, |x, y| {
+        let p = bones.vertex(x / 627., y / 627., n, tr);
+        [p.x * 627. / n, p.y * 627. / n]
+    });
+    mesh(out, src, at, guide, |u, v| bones.vertex(u, v, n, tr))
+}
+
+pub(super) fn flat(
+    out: &mut Pixmap,
+    src: &Pixmap,
+    tr: Transform,
+    index: usize,
+    guide: Guide,
+) -> Landmarks {
+    let n = out.width() as f32;
+    let at = Landmarks::flat(index, tr, n);
+    mesh(out, src, at, Some(guide), |u, v| Vertex {
+        x: (tr.sx * u + tr.kx * v) * n + tr.tx,
+        y: (tr.ky * u + tr.sy * v) * n + tr.ty,
+        u: u * n - 0.5,
+        v: v * n - 0.5,
+    })
+}
+fn mesh(
+    out: &mut Pixmap,
+    src: &Pixmap,
+    at: Landmarks,
+    guide: Option<Guide>,
+    vertex: impl Fn(f32, f32) -> Vertex,
+) -> Landmarks {
+    let goal = guide.map_or(at, |g| g.target(at));
+    let shift = guide.map(|g| Offset::new(at, goal, g.lift()));
     let n = out.width() as usize;
     let pixels = out.data_mut().as_chunks_mut::<4>().0;
     let src = src.data().as_chunks::<4>().0;
     let row = |j: usize| -> [Vertex; GRID + 1] {
         std::array::from_fn(|i| {
-            bones.vertex(i as f32 / GRID as f32, j as f32 / GRID as f32, n as f32, tr)
+            let p = vertex(i as f32 / GRID as f32, j as f32 / GRID as f32);
+            shift.as_ref().map_or(p, |d| d.apply(p, n as f32 / 627.))
         })
     };
     let mut top = row(0);
@@ -201,14 +264,5 @@ pub(super) fn draw(
         }
         top = bottom;
     }
-    let index = match pose {
-        Pose::Type => 2,
-        Pose::Think => 5,
-        Pose::Wait => 3,
-        _ => 0,
-    };
-    super::Landmarks::new(index, |x, y| {
-        let p = bones.vertex(x / 627., y / 627., n as f32, tr);
-        [p.x * 627. / n as f32, p.y * 627. / n as f32]
-    })
+    goal
 }

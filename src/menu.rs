@@ -644,8 +644,8 @@ impl Sheet {
                 self.back(
                     tr("动作与陪伴", "Activities"),
                     tr(
-                        "待机时，在龙角上方来回晃动鼠标",
-                        "Wave above her horns when idle",
+                        "待机时，挥过龙角或悬停在爱心尾尖",
+                        "Wave above horns or hover over tail",
                     ),
                 );
                 self.row(
@@ -671,6 +671,9 @@ impl Sheet {
                     if self.active == 3 { VIOLET } else { 0xffffff },
                 );
                 for (i, (id, s)) in [
+                    (64, tr("侧耳听", "Listen")),
+                    (65, tr("揉揉脸", "Face rub")),
+                    (66, tr("逗尾巴", "Tail tap")),
                     (56, tr("追泡泡", "Bubbles")),
                     (57, tr("画星座", "Starlight")),
                     (49, tr("吹樱花", "Petals")),
@@ -697,24 +700,24 @@ impl Sheet {
                 .enumerate()
                 {
                     let x = 34. + (i % 3) as f32 * 92.;
-                    let y = 205. + (i / 3) as f32 * 30.;
+                    let y = 204. + (i / 3) as f32 * 26.8;
                     self.boxed(
-                        [x, y, 86., 28.],
+                        [x, y, 86., 24.8],
                         10.,
                         if i < 6 { 0xf7e2ef } else { 0xebe6f9 },
                         190,
                     );
-                    self.hit(*id, [x, y, 86., 28.], 10.);
+                    self.hit(*id, [x, y, 86., 24.8], 10.);
                     self.star(
                         x + 14.,
-                        y + 15.,
+                        y + 13.,
                         4.,
                         if i < 6 { 0xd9598f } else { 0x926ac8 },
                     );
                     self.txt(
                         s,
                         x + if english() { 21. } else { 26. },
-                        y + 7.,
+                        y + 5.5,
                         if english() { 12. } else { 13.5 },
                         false,
                         DARK,
@@ -1313,6 +1316,8 @@ mod tests {
         let mut sheet = Sheet::canvas(1.5, 0);
         sheet.page(101, &Prefs::default(), true);
         let nav = |id, key| neighbor(&sheet.targets, id, key);
+        assert_eq!(nav(65, VK_DOWN), Some(57));
+        assert_eq!(nav(49, VK_UP), Some(66));
         assert_eq!(nav(56, VK_RIGHT), Some(57));
         assert_eq!(nav(57, VK_DOWN), Some(42));
         assert_eq!(nav(42, VK_UP), Some(57));

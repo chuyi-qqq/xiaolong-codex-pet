@@ -6,7 +6,7 @@ mod behavior;
 #[path = "art/blend.rs"]
 mod blend;
 pub use blend::Animator;
-use blend::{Frame, Landmarks};
+use blend::{Frame, Guide, Landmarks, Sample};
 #[path = "art/blossom.rs"]
 mod blossom;
 #[path = "art/butterfly.rs"]
@@ -19,6 +19,8 @@ mod effects;
 mod eyes;
 #[path = "art/limbs.rs"]
 mod limbs;
+#[path = "art/play.rs"]
+mod play;
 #[path = "art/rig.rs"]
 mod rig;
 #[path = "art/sky.rs"]
@@ -67,6 +69,9 @@ pub enum Pose {
     Blossom,
     Bubbles,
     Constellation,
+    Listen,
+    Groom,
+    TailTap,
 }
 
 pub const WAVE_MS: u64 = 2240;
@@ -85,9 +90,15 @@ pub const BLOSSOM_MS: u64 = 4800;
 pub const CHASE_MS: u64 = 6800;
 pub const BUBBLES_MS: u64 = 4600;
 pub const CONSTELLATION_MS: u64 = 5100;
-pub const DEMO: [(Pose, u64); 23] = [
+pub const LISTEN_MS: u64 = 3670;
+pub const GROOM_MS: u64 = 3220;
+pub const TAIL_TAP_MS: u64 = 3820;
+pub const DEMO: [(Pose, u64); 26] = [
     (Pose::Idle, 650),
     (Pose::Wave, WAVE_MS),
+    (Pose::Listen, LISTEN_MS),
+    (Pose::TailTap, TAIL_TAP_MS),
+    (Pose::Groom, GROOM_MS),
     (Pose::Fly, FLY_MS),
     (Pose::Chase, CHASE_MS),
     (Pose::Bubbles, BUBBLES_MS),
@@ -328,6 +339,9 @@ fn safe_png(path: &Path) -> Option<Pixmap> {
 }
 
 impl Art {
+    pub fn is_builtin(&self) -> bool {
+        self.builtin
+    }
     pub fn new(size: u32) -> Self {
         let mut frames = Vec::with_capacity(NAMES.len());
         for png in SHEETS {
@@ -438,17 +452,28 @@ impl Art {
         gaze: [f32; 2],
         inertia: f32,
     ) -> Pixmap {
-        self.render(pose, ms, clock, gaze, [0.; 2], inertia).pixels
+        self.render(
+            Sample {
+                pose,
+                ms,
+                clock,
+                gaze,
+                lag: [0.; 2],
+                inertia,
+            },
+            None,
+        )
+        .pixels
     }
-    fn render(
-        &self,
-        pose: Pose,
-        ms: u64,
-        clock: f32,
-        mut gaze: [f32; 2],
-        lag: [f32; 2],
-        inertia: f32,
-    ) -> Frame {
+    fn render(&self, sample: Sample, guide: Option<Guide>) -> Frame {
+        let Sample {
+            pose,
+            ms,
+            clock,
+            mut gaze,
+            lag,
+            inertia,
+        } = sample;
         let n = self.size;
         let size = n as f32;
         let t = (ms % 120000) as f32 / 1000.;
@@ -461,7 +486,20 @@ impl Art {
                 .sin()
                 .max(0.)
         };
+        let act = play::Acting::at(pose, t);
         let mut index = match pose {
+            Pose::Listen | Pose::TailTap | Pose::Groom => {
+                gaze = std::array::from_fn(|i| gaze[i] + (act.eyes[i] - gaze[i]) * act.focus);
+                angle = act.tilt * if self.puppet.is_some() { 8. } else { 36. };
+                swing = 0.7 * act.tilt + 0.19 * (act.ear[0] - act.ear[1]);
+                dx = 0.038 * act.tilt;
+                dy = -act.lift / 1170.;
+                if act.blink > 0.55 {
+                    1
+                } else {
+                    0
+                }
+            }
             Pose::Fly => {
                 let ease = envelope(FLY_MS);
                 let bank = smooth((t - 0.32) / 0.7) - 2. * smooth((t - 1.55) / 0.76)
@@ -828,7 +866,7 @@ impl Art {
         };
         if pose == Pose::Type {
             if let Some(desk) = &self.desk {
-                let at = desk.draw(&mut buf, transform, ms, clock, gaze);
+                let at = desk.draw(&mut buf, transform, sample, guide);
                 return Frame {
                     pixels: buf,
                     index,
@@ -836,12 +874,13 @@ impl Art {
                 };
             }
         }
-        let mut model =
-            if seated || (self.builtin && matches!(pose, Pose::Type | Pose::Think | Pose::Wait)) {
-                Some(Pixmap::new(n, n).unwrap())
-            } else {
-                None
-            };
+        let rigged =
+            seated || (self.builtin && matches!(pose, Pose::Type | Pose::Think | Pose::Wait));
+        let mut model = if rigged || guide.is_some() {
+            Some(Pixmap::new(n, n).unwrap())
+        } else {
+            None
+        };
         let local = if model.is_some() {
             Transform::identity()
         } else {
@@ -862,7 +901,9 @@ impl Art {
         if let Some(puppet) = self.puppet.as_ref().filter(|_| seated) {
             let mut face = puppet.body.clone();
             puppet.legs.draw(&mut face, pose, t, clock);
-            let blink = if pose == Pose::Cheer {
+            let blink = if matches!(pose, Pose::Listen | Pose::TailTap | Pose::Groom) {
+                act.blink
+            } else if pose == Pose::Cheer {
                 smooth((t - 0.095) / 0.122) * smooth((1.28 - t) / 0.225)
             } else if pose == Pose::Peek {
                 smooth((t - 0.17) / 0.18) * smooth((0.99 - t) / 0.21)
@@ -902,7 +943,11 @@ impl Art {
             puppet
                 .eyes
                 .apply(&mut face, gaze, [blink.max(wink), blink], clock);
-            if pose == Pose::Wave {
+            if pose == Pose::Groom {
+                puppet.wave.groom(&mut face, act);
+            } else if pose == Pose::TailTap {
+                puppet.wave.tap_tail(&mut face, act);
+            } else if pose == Pose::Wave {
                 puppet.wave.draw(&mut face, t);
             } else if pose == Pose::Peek {
                 puppet.wave.peek(&mut face, t);
@@ -946,13 +991,19 @@ impl Art {
             } else {
                 0.16 + 0.65 * bump(clock.rem_euclid(10.1), 3.1, 1.4)
             };
-            puppet.wings.draw(&mut buf, transform, clock, flutter);
+            puppet
+                .wings
+                .draw(&mut buf, transform, clock, flutter + act.wing);
         } else {
             target.draw_pixmap(0, 0, self.frames[index].as_ref(), &paint, local, None);
         }
         let at = if let Some(model) = model {
             let neck = std::array::from_fn(|i| (gaze[i] + lag[i]).clamp(-1., 1.));
-            rig::draw(&mut buf, &model, transform, pose, clock, neck)
+            if rigged {
+                rig::draw(&mut buf, &model, transform, sample, neck, guide)
+            } else {
+                rig::flat(&mut buf, &model, transform, index, guide.unwrap())
+            }
         } else {
             Landmarks::flat(index, transform, size)
         };
@@ -1118,6 +1169,9 @@ mod tests {
         for art in [Art::new(128), Art::fallback(128)] {
             for (pose, duration) in [
                 (Pose::Wave, WAVE_MS),
+                (Pose::Listen, LISTEN_MS),
+                (Pose::Groom, GROOM_MS),
+                (Pose::TailTap, TAIL_TAP_MS),
                 (Pose::Hug, HUG_MS),
                 (Pose::Stretch, STRETCH_MS),
                 (Pose::Nap, NAP_MS),

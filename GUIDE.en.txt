@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.9.0    Windows x64
+XiaoLong · Moon Blossom    0.10.0    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -20,6 +20,10 @@ CONTROLS
   While she is idle, sweep the pointer across the space just above her horns
   three times, alternating directions. She waves back. Wait 12 seconds to repeat.
   Keep Idle animations on and click-through off. Close any menus or cards first.
+  Hover over the pink heart at the tip of her tail for about half a second
+  while she is resting. Move away before trying again. This works with the
+  built-in artwork. Try Listen, Face rub and Tail tap under Activities.
+  After a nap she may rub her cheek or stretch before settling down.
   Right-click for settings. Use the arrow keys to move through the grid or
   Tab and Shift+Tab to cycle. Enter or Space selects, Backspace goes back and
   Esc closes the menu.

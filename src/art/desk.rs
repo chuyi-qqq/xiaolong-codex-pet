@@ -243,10 +243,12 @@ impl Desk {
         &self,
         out: &mut Pixmap,
         tr: Transform,
-        ms: u64,
-        clock: f32,
-        gaze: [f32; 2],
+        sample: super::Sample,
+        guide: Option<super::Guide>,
     ) -> super::Landmarks {
+        let super::Sample {
+            ms, clock, gaze, ..
+        } = sample;
         let t = (ms % PERIOD) as i32;
         let glance = smooth((t - 5400) as f32 / 345.) * (1. - smooth((t - 5910) as f32 / 386.));
         let check = smooth((t - 3030) as f32 / 170.) * (1. - smooth((t - 3290) as f32 / 240.));
@@ -277,7 +279,7 @@ impl Desk {
         self.eyes(&mut body, look, blink, glance);
         self.wings
             .draw(out, tr, clock, 0.25 + 0.56 * glance + 0.19 * check);
-        rig::draw(out, &body, tr, Pose::Type, clock, look)
+        rig::draw(out, &body, tr, sample, look, guide)
     }
 
     fn eyes(&self, body: &mut Pixmap, look: [f32; 2], blink: f32, glance: f32) {

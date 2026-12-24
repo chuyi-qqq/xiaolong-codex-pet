@@ -246,6 +246,13 @@ impl Legs {
         let rest = 0.06 + 0.15 * bump(clock.rem_euclid(9.8), 5.4, 1.65);
         let (beat, kick, impulse) = match pose {
             Pose::Sway => (t * 5.7, smooth(t / 0.45) * smooth((2.5 - t) / 0.54), 0.),
+            Pose::Groom => (t * 4.9, 0.35 * bump(t, 1.56, 1.25), 0.),
+            Pose::TailTap => (
+                t * 6.4,
+                0.57 * bump(t, 2.45, 0.91),
+                0.32 * bump(t, 1.46, 0.26),
+            ),
+            Pose::Listen => (t * 5.2, 0.27 * bump(t, 2.21, 0.7), 0.),
             Pose::Wave => (t * 5.35, 0.53 * bump(t, 1.11, 1.), 0.),
             Pose::Type => (
                 clock * 2.63,
@@ -289,6 +296,8 @@ pub(super) struct Wave {
     folded: Part,
     sleeve: Part,
     palm: Part,
+    fist: Part,
+    right_lap: Part,
 }
 impl Wave {
     pub(super) fn new(frames: &[Pixmap]) -> Self {
@@ -386,7 +395,91 @@ impl Wave {
             sleeve,
             palm,
             folded,
+            fist: Part::cut(
+                &frames[4],
+                &[
+                    (214, 227),
+                    (214, 214),
+                    (220, 202),
+                    (234, 195),
+                    (244, 193),
+                    (257, 197),
+                    (261, 205),
+                    (261, 222),
+                    (269, 235),
+                    (258, 256),
+                    (237, 243),
+                    (221, 238),
+                ],
+            ),
+            right_lap: Part::cut(
+                &frames[4],
+                &[
+                    (399, 356),
+                    (405, 328),
+                    (426, 325),
+                    (459, 338),
+                    (481, 375),
+                    (504, 416),
+                    (459, 402),
+                    (414, 383),
+                    (393, 382),
+                ],
+            ),
         }
+    }
+    pub(super) fn groom(&self, face: &mut Pixmap, act: super::play::Acting) {
+        let f = act.reach;
+        if f <= 0. {
+            return;
+        }
+        let rub = act.wrist;
+        let x = 365. - 42. * f - 11. * rub - 25. * (f * std::f32::consts::PI).sin();
+        let y = 372. - 94. * f - 35. * rub;
+        let alpha = smooth((f - 0.035) / 0.045);
+        let cuff = Transform::from_translate(x - 303., y - 321.).pre_concat(
+            Transform::from_rotate_at(-23. + 13. * f + 9. * rub, 303., 327.),
+        );
+        let fist = Transform::from_translate(x - 249., y - 239.).pre_concat(
+            Transform::from_rotate_at(54. - 25. * f - 13. * rub, 249., 239.),
+        );
+        self.lap.draw(face, Transform::identity(), alpha);
+        self.folded.draw(face, cuff, alpha);
+        self.fist.draw(face, fist, alpha);
+    }
+    pub(super) fn tap_tail(&self, face: &mut Pixmap, act: super::play::Acting) {
+        let f = act.reach;
+        if f <= 0. {
+            return;
+        }
+        let tap = act.wrist;
+        let x = 424. + 57. * f + 20. * tap;
+        let y = 366. - 69. * f + 39. * tap;
+        let alpha = smooth((f - 0.035) / 0.045);
+        let mirror = |origin: (f32, f32), angle: f32, scale: f32| {
+            let (s, c) = angle.to_radians().sin_cos();
+            let (a, b) = (-scale * c, -scale * s);
+            Transform::from_row(
+                a,
+                b,
+                b,
+                -a,
+                x - a * origin.0 - b * origin.1,
+                y - b * origin.0 + a * origin.1,
+            )
+        };
+        self.right_lap
+            .draw(face, Transform::from_translate(4., -3.), alpha);
+        self.folded.draw(
+            face,
+            mirror((302., 320.), 21. + 41. * f + 16. * tap, 0.93),
+            alpha,
+        );
+        self.palm.draw(
+            face,
+            mirror((251., 232.), 107. - 54. * f + 36. * tap, 0.89),
+            alpha,
+        );
     }
     pub(super) fn peek(&self, face: &mut Pixmap, t: f32) {
         let rise = smooth((t - 0.11) / 0.5) * smooth((2.08 - t) / 0.53);
@@ -398,7 +491,7 @@ impl Wave {
             361. + 3. * reach - 7. * bump(t, 1.41, 0.4),
             372. - 108. * reach,
         );
-        let show = smooth((rise - 0.035) / 0.19);
+        let show = smooth((rise - 0.045) / 0.055);
         let wrist = Transform::from_translate(x - 251., y - 232.).pre_concat(
             Transform::from_rotate_at(39. + 21. * rise + 8. * bump(t, 1.4, 0.35), 251., 232.),
         );
@@ -436,7 +529,7 @@ impl Wave {
         let roll = energy * (23. * (beat - 0.62).sin() + 4. * (beat * 2.).sin()) + (1. - up) * 68.;
         let wrist = Transform::from_translate(x - 251., y - 232.)
             .pre_concat(Transform::from_rotate_at(roll, 251., 232.));
-        let open = smooth((up - 0.03) / 0.14);
+        let open = smooth((up - 0.045) / 0.055);
         self.lap.draw(face, Transform::identity(), open);
         let extend = smooth((up - 0.25) / 0.22);
         self.folded.draw(

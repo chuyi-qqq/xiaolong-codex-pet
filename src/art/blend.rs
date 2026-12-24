@@ -1,9 +1,5 @@
-//! Track the visible pose, including interrupted transitions. The face moves
-//! about the neck before the lower body settles into its new seat.
-use super::{
-    rig::{triangle, Vertex},
-    smooth, Art, Pose,
-};
+//! Move the drawing's control points, never resample a displayed bitmap.
+use super::{rig::Vertex, smooth, Art, Pose};
 use tiny_skia::{Pixmap, Transform};
 
 #[derive(Clone, Copy)]
@@ -12,6 +8,7 @@ pub(super) struct Landmarks {
     crown: [f32; 2],
     roll: f32,
     seat: [f32; 2],
+    tail: [f32; 2],
 }
 
 impl Landmarks {
@@ -47,6 +44,7 @@ impl Landmarks {
         let side = map(x + c * 40., y + s * 40.);
         Self {
             eyes,
+            tail: map(547., 368.),
             crown,
             roll: (side[1] - eyes[1]).atan2(side[0] - eyes[0]),
             seat: map(seat_x, seat_y),
@@ -63,8 +61,9 @@ impl Landmarks {
     fn between(self, other: Self, t: f32) -> Self {
         let mix = |a: f32, b: f32, w: f32| a + (b - a) * w;
         let head = smooth(t / 0.9);
-        let settle = smooth((t - 0.1) / 0.9);
+        let settle = smooth((t - 0.18) / 0.82);
         Self {
+            tail: std::array::from_fn(|i| mix(self.tail[i], other.tail[i], settle)),
             crown: std::array::from_fn(|i| mix(self.crown[i], other.crown[i], head)),
             eyes: std::array::from_fn(|i| mix(self.eyes[i], other.eyes[i], head)),
             seat: std::array::from_fn(|i| mix(self.seat[i], other.seat[i], settle)),
@@ -78,104 +77,108 @@ pub(super) struct Frame {
     pub(super) index: usize,
     pub(super) at: Landmarks,
 }
-impl Frame {
-    fn align(&self, goal: Landmarks) -> Pixmap {
-        const GRID: usize = 18;
-        let n = self.pixels.width();
-        let mut dst = Pixmap::new(n, n).unwrap();
-        let pixels = dst.data_mut().as_chunks_mut::<4>().0;
-        let source = self.pixels.data().as_chunks::<4>().0;
-        let n = n as usize;
-        let k = n as f32 / 627.;
-        let a = self.at;
-        let (s, c) = (goal.roll - a.roll).clamp(-0.31, 0.31).sin_cos();
-        let row = |j: usize| -> [Vertex; GRID + 1] {
-            let y = 627. * j as f32 / GRID as f32;
-            let head = 1. - smooth((y - a.eyes[1] - 24.) / 146.);
-            let weight = smooth(y.min(627. - y) / 97.);
-            let dy = y - a.eyes[1];
-            std::array::from_fn(|i| {
-                let x = 627. * i as f32 / GRID as f32;
-                let amount = weight * smooth(x.min(627. - x) / 119.);
-                let dx = x - a.eyes[0];
-                let mx = goal.eyes[0] - a.eyes[0] + (c - 1.) * dx - s * dy;
-                let my = goal.eyes[1] - a.eyes[1] + s * dx + (c - 1.) * dy;
-                let face = smooth((y - a.eyes[1] + 139.) / 110.) * smooth((208. - dx.abs()) / 97.);
-                let mx = face * mx + (1. - face) * (goal.crown[0] - a.crown[0]);
-                let my = face * my + (1. - face) * (goal.crown[1] - a.crown[1]);
-                let tx = mx * head + (goal.seat[0] - a.seat[0]) * (1. - head);
-                let ty = my * head + (goal.seat[1] - a.seat[1]) * (1. - head);
-                Vertex {
-                    x: (x + amount * tx) * k,
-                    y: (y + amount * ty) * k,
-                    u: x * k - 0.5,
-                    v: y * k - 0.5,
-                }
-            })
-        };
-        let mut top = row(0);
-        for j in 1..=GRID {
-            let bottom = row(j);
-            for i in 0..GRID {
-                triangle(pixels, source, n, [top[i], top[i + 1], bottom[i]]);
-                triangle(pixels, source, n, [top[i + 1], bottom[i + 1], bottom[i]]);
-            }
-            top = bottom;
+
+// Guide both sides of a switch along the same path. Discrete drawings change
+// at peak speed. Interpolating their pixels would draw two sets of lashes.
+#[derive(Clone, Copy)]
+pub(super) struct Guide {
+    from: Landmarks,
+    to: Option<Landmarks>,
+    change_drawing: bool,
+    t: f32,
+}
+
+impl Guide {
+    pub(super) fn lift(self) -> f32 {
+        // Lift the forearms just before the drawing changes. Weight returns
+        // to the lap a little later than the head.
+        if self.change_drawing {
+            11. * super::bump(self.t, 0.52, 0.46)
+        } else {
+            0.
         }
-        dst
     }
-    fn enter(&mut self, previous: &Self, t: f32) {
-        let new_at = previous.at.between(self.at, t);
-        let mut old = previous.align(new_at);
-        let incoming = self.align(new_at);
-        let n = old.width() as usize;
-        let scale = 627. / n as f32;
-        for (y, (to, from)) in old
-            .data_mut()
-            .chunks_exact_mut(n * 4)
-            .zip(incoming.data().chunks_exact(n * 4))
-            .enumerate()
-        {
-            let y = y as f32 * scale;
-            let body = smooth((t - 0.25 - 0.22 * smooth((y - 196.) / 174.)) / 0.31);
-            // Keep the eye and mouth drawings crisp while changing expressions.
-            let face = smooth((t - 0.36) / 0.15);
-            let mask = smooth((104. - (y - new_at.eyes[1] - 10.).abs()) / 36.);
-            for (i, (dst, src)) in to
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(from.as_chunks::<4>().0)
-                .enumerate()
-            {
-                if dst[3] | src[3] == 0 {
-                    continue;
-                }
-                let eyes = mask * smooth((132. - (i as f32 * scale - new_at.eyes[0]).abs()) / 41.);
-                let mix = (256. * (body + (face - body) * eyes)).round() as u32;
-                for j in 0..4 {
-                    dst[j] = ((dst[j] as u32 * (256 - mix) + src[j] as u32 * mix + 128) >> 8) as u8;
-                }
-            }
-        }
-        self.at = new_at;
-        self.pixels = old;
+    pub(super) fn target(self, native: Landmarks) -> Landmarks {
+        self.from.between(self.to.unwrap_or(native), self.t)
     }
 }
+
+pub(super) struct Offset {
+    at: Landmarks,
+    target: Landmarks,
+    rotation: (f32, f32),
+    lift: f32,
+}
+impl Offset {
+    pub(super) fn new(at: Landmarks, target: Landmarks, lift: f32) -> Self {
+        Self {
+            at,
+            target,
+            lift,
+            rotation: (target.roll - at.roll).clamp(-0.27, 0.27).sin_cos(),
+        }
+    }
+    // Work in atlas units before the rasterizer looks up a single texel.
+    pub(super) fn apply(&self, mut v: Vertex, scale: f32) -> Vertex {
+        let (x, y) = (v.x / scale, v.y / scale);
+        let a = self.at;
+        let b = self.target;
+        let (s, c) = self.rotation;
+        let dx = x - a.eyes[0];
+        let dy = y - a.eyes[1];
+        let face = smooth((dy + 142.) / 111.) * smooth((218. - dx.abs()) / 105.);
+        let head = 1. - smooth((dy - 24.) / 146.);
+        let amount = scale * smooth(y.min(627. - y) / 88.) * smooth(x.min(627. - x) / 102.);
+        let shift = |i: usize, r: f32| {
+            let eye = b.eyes[i] - a.eyes[i] + r;
+            let skull = b.crown[i] - a.crown[i];
+            let body = b.seat[i] - a.seat[i];
+            amount * (head * (face * eye + (1. - face) * skull) + (1. - head) * body)
+        };
+        v.x += shift(0, (c - 1.) * dx - s * dy);
+        v.y += shift(1, s * dx + (c - 1.) * dy);
+        let lap = smooth((160. - dx.abs()) / 67.) * smooth((95. - (y - 365.).abs()) / 59.);
+        v.y -= lap * scale * self.lift;
+        v
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
+    pub(super) pose: Pose,
+    pub(super) ms: u64,
+    pub(super) clock: f32,
+    pub(super) gaze: [f32; 2],
+    pub(super) lag: [f32; 2],
+    pub(super) inertia: f32,
+}
+#[derive(Clone, Copy)]
 struct Cut {
-    old: Frame,
+    outgoing: Sample,
+    from: Landmarks,
+    to: Landmarks,
     start: f32,
     duration: f32,
+    change_drawing: bool,
 }
+
 #[derive(Default)]
 pub struct Animator {
     last: Option<Frame>,
-    pose: Option<Pose>,
+    visible: Option<Sample>,
+    requested: Option<(Pose, usize)>,
     last_clock: f32,
     neck: [f32; 2],
     cut: Option<Cut>,
 }
 impl Animator {
+    pub fn over_tail(&self, x: f32, y: f32) -> bool {
+        self.cut.is_none()
+            && self.last.as_ref().is_some_and(|f| {
+                let [u, v] = f.at.tail;
+                f.index == 0 && (x * 627. - u).hypot(y * 627. - v) < 42.
+            })
+    }
     pub fn transitioning(&self) -> bool {
         self.cut.is_some()
     }
@@ -189,53 +192,87 @@ impl Animator {
         inertia: f32,
     ) -> &Pixmap {
         let dt = clock - self.last_clock;
-        let follow = if self.pose.is_none() || !(0.0..0.35).contains(&dt) {
-            1.
-        } else {
+        let continuous = (0.0..0.35).contains(&dt)
+            && self
+                .last
+                .as_ref()
+                .is_some_and(|f| f.pixels.width() == art.size);
+        let follow = if continuous {
             1. - (-dt * 7.6).exp()
+        } else {
+            1.
         };
         let lag = std::array::from_fn(|i| {
             self.neck[i] += (gaze[i] - self.neck[i]) * follow;
             (self.neck[i] - gaze[i]) * 0.93
         });
-        let mut next = art.render(pose, ms, clock, gaze, lag, inertia);
-        let switched = self.pose != Some(pose);
-        if !(0.0..0.35).contains(&dt)
-            || self
-                .last
-                .as_ref()
-                .is_none_or(|f| f.pixels.width() != next.pixels.width())
-        {
+        self.last_clock = clock;
+        let sample = Sample {
+            pose,
+            ms,
+            clock,
+            gaze,
+            lag,
+            inertia,
+        };
+        let switched = self.requested.is_none_or(|(p, _)| p != pose);
+        if !continuous || switched {
             self.cut = None;
-        } else if let Some(old) = self.last.take() {
-            if old.index != next.index || switched {
-                let duration = if matches!(pose, Pose::Drag | Pose::Land) {
-                    0.106
-                } else if switched {
-                    0.195
-                } else {
-                    0.133
-                };
-                self.cut = Some(Cut {
-                    old,
-                    start: clock,
-                    duration,
-                });
-            }
         }
-        if let Some(cut) = &self.cut {
+        let mut guide = None;
+        if let Some(cut) = self.cut {
             let t = (clock - cut.start) / cut.duration;
             if t >= 1. {
                 self.cut = None;
             } else if t == 0. {
-                next.pixels = cut.old.pixels.clone();
-                next.at = cut.old.at;
+                return &self.last.as_ref().unwrap().pixels;
+            } else if cut.change_drawing && t < 0.47 {
+                let old = art.render(
+                    cut.outgoing,
+                    Some(Guide {
+                        from: cut.from,
+                        to: Some(cut.to),
+                        change_drawing: true,
+                        t,
+                    }),
+                );
+                self.visible = Some(cut.outgoing);
+                return &self.last.insert(old).pixels;
             } else {
-                next.enter(&cut.old, t)
+                guide = Some(Guide {
+                    from: cut.from,
+                    to: None,
+                    change_drawing: cut.change_drawing,
+                    t,
+                });
             }
         }
-        self.last_clock = clock;
-        self.pose = Some(pose);
+        let next = art.render(sample, guide);
+        let key = (pose, next.index);
+        let changed = self.requested.replace(key) != Some(key);
+        if continuous && changed {
+            let old = self.last.as_ref().unwrap();
+            let change_drawing = old.index != next.index;
+            let duration = if matches!(pose, Pose::Drag | Pose::Land) {
+                0.093
+            } else if !switched {
+                0.104
+            } else if change_drawing {
+                0.167
+            } else {
+                0.108
+            };
+            self.cut = Some(Cut {
+                outgoing: self.visible.unwrap(),
+                from: old.at,
+                to: next.at,
+                start: clock,
+                duration,
+                change_drawing,
+            });
+            return &self.last.as_ref().unwrap().pixels;
+        }
+        self.visible = Some(sample);
         &self.last.insert(next).pixels
     }
 }

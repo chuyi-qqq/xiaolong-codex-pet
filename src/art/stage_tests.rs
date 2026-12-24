@@ -38,6 +38,39 @@ fn scene(i: usize) -> (Pose, u64, f32) {
 }
 
 #[test]
+fn the_tail_target_tracks_the_painted_heart() {
+    let art = Art::new(208);
+    let mut actor = Animator::default();
+    for frame in 0..100 {
+        let t = frame as f32 * 0.09;
+        let p = actor.draw(&art, Pose::Idle, frame * 90, t, [0.; 2], 0.);
+        let mut count = 0;
+        let mut total = [0., 0.];
+        for j in 95..153 {
+            for i in 147..207 {
+                let pixel = p.pixel(i, j).unwrap();
+                if pixel.alpha() > 245
+                    && pixel.red() > 199
+                    && pixel.red().saturating_sub(pixel.green()) > 57
+                    && pixel.blue() > pixel.green()
+                {
+                    total[0] += i as f32;
+                    total[1] += j as f32;
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 10);
+        let d = 208. * count as f32;
+        assert!(
+            actor.over_tail(total[0] / d, total[1] / d),
+            "missed heart at {t}"
+        );
+        assert!(!actor.over_tail(0.54, 0.61));
+    }
+}
+
+#[test]
 fn desk_anchor_and_clickthrough() {
     let art = Art::new(168);
     let base = art.draw_live(Pose::Type, 0, 0., [0.; 2]);
@@ -189,12 +222,25 @@ fn seated_gestures_keep_the_same_anchor_and_atlas_cell() {
     let art = Art::new(160);
     for (pose, length) in [
         (Pose::Wave, WAVE_MS),
+        (Pose::TailTap, TAIL_TAP_MS),
+        (Pose::Listen, LISTEN_MS),
+        (Pose::Groom, GROOM_MS),
         (Pose::Peek, PEEK_MS),
         (Pose::Cheer, 1550),
         (Pose::Sway, SWAY_MS),
     ] {
         for ms in (0..length).step_by(37) {
-            let frame = art.render(pose, ms, ms as f32 * 0.001, [0.; 2], [0.; 2], 0.);
+            let frame = art.render(
+                Sample {
+                    pose,
+                    ms,
+                    clock: ms as f32 * 0.001,
+                    gaze: [0.; 2],
+                    lag: [0.; 2],
+                    inertia: 0.,
+                },
+                None,
+            );
             assert_eq!(frame.index, 0, "{pose:?} at {ms}");
             let image = frame.pixels;
             for i in 0..160 {
@@ -205,6 +251,48 @@ fn seated_gestures_keep_the_same_anchor_and_atlas_cell() {
                     );
                 }
             }
+        }
+    }
+}
+
+// Sum absolute high-frequency contrast in the face and fringe. The old
+// bitmap crossfade lost roughly a third of it at the middle of a turn.
+#[test]
+fn changing_tasks_keeps_fine_lines_visible() {
+    fn detail(p: &Pixmap) -> i64 {
+        let n = p.width() as usize;
+        let light = |i: usize| {
+            let c = p.pixels()[i];
+            (3 * c.red() as i64 + 6 * c.green() as i64 + c.blue() as i64) / 10
+        };
+        let mut total = 0;
+        for y in 35 * n / 300..147 * n / 300 {
+            for x in 101 * n / 300..229 * n / 300 {
+                let i = y * n + x;
+                total += (4 * light(i) - light(i - 1) - light(i + 1) - light(i - n) - light(i + n))
+                    .abs();
+            }
+        }
+        total
+    }
+    for n in [172, 300] {
+        let art = Art::new(n);
+        let mut actor = Animator::default();
+        let mut time = 0.;
+        let mut prev = detail(actor.draw(&art, Pose::Idle, 0, time, [0.; 2], 0.));
+        for pose in [Pose::Type, Pose::Wait, Pose::Think, Pose::Type, Pose::Cheer] {
+            let mut values = vec![];
+            for i in 0..=11 {
+                time += 0.016;
+                values.push(detail(actor.draw(&art, pose, 16 * i, time, [0.; 2], 0.)));
+            }
+            let end = values[11];
+            let lowest = *values.iter().min().unwrap();
+            assert!(
+                lowest * 100 >= prev.min(end) * 83,
+                "{pose:?} {n} {values:?}"
+            );
+            prev = end;
         }
     }
 }

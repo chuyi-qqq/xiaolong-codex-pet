@@ -30,6 +30,48 @@ pub(super) fn resting_look(time: f32) -> [f32; 2] {
     aim
 }
 
+// Re-arm only after the pointer leaves the pet. A parked cursor must
+// never loop the reaction or count sleep time toward a hover.
+#[derive(Default)]
+pub(super) struct TailHover {
+    began: Option<f32>,
+    last: f32,
+    played: bool,
+}
+impl TailHover {
+    pub fn observe(&mut self, t: f32, near: bool, away: bool) -> bool {
+        if away {
+            self.played = false;
+        }
+        if !near || self.played || !(0.0..0.3).contains(&(t - self.last)) {
+            self.began = None;
+        }
+        self.last = t;
+        if !near || self.played || away {
+            return false;
+        }
+        if t - *self.began.get_or_insert(t) < 0.56 {
+            return false;
+        }
+        self.played = true;
+        true
+    }
+}
+#[test]
+fn tail_hover_needs_continuous_contact_and_a_new_visit() {
+    let mut hover = TailHover::default();
+    for i in 1..=5 {
+        assert!(!hover.observe(i as f32 / 10., true, false));
+    }
+    for i in 0..=30 {
+        assert_eq!(hover.observe(4. + i as f32 / 10., true, false), i == 6);
+    }
+    assert!(!hover.observe(7.1, false, true));
+    for i in 0..=9 {
+        assert_eq!(hover.observe(8. + i as f32 / 10., true, false), i == 6);
+    }
+}
+
 // Only side changes and timing stay in memory. No global input hook.
 #[derive(Default)]
 pub(super) struct Greeting {

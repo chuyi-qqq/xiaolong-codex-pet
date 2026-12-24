@@ -12,6 +12,8 @@ struct Routine {
     big_after: u64,
     trip_after: u64,
     nap_after: u64,
+    follow: Option<Pose>,
+    paired: bool,
 }
 
 impl Routine {
@@ -26,6 +28,8 @@ impl Routine {
             big_after: 0,
             trip_after: 11_000,
             nap_after: 43_000,
+            follow: None,
+            paired: false,
         }
     }
 
@@ -39,6 +43,9 @@ impl Routine {
     fn begin_action(&mut self) {
         // Never select a work, approval, or completion gesture spontaneously.
         let mut pool = [
+            (Pose::Listen, LISTEN_MS),
+            (Pose::Groom, GROOM_MS),
+            (Pose::TailTap, TAIL_TAP_MS),
             (Pose::Chase, CHASE_MS),
             (Pose::Bubbles, BUBBLES_MS),
             (Pose::Constellation, CONSTELLATION_MS),
@@ -68,7 +75,14 @@ impl Routine {
             pool[count] = pool[i];
             count += 1;
         }
-        (self.pose, self.span) = if self.recent[0] == Pose::Idle && self.start == 650 {
+        let follow = self
+            .follow
+            .take()
+            .and_then(|next| pool[..count].iter().find(|p| p.0 == next).copied());
+        self.paired = follow.is_some();
+        (self.pose, self.span) = if let Some(next) = follow {
+            next
+        } else if self.recent[0] == Pose::Idle && self.start == 650 {
             (Pose::Wave, WAVE_MS)
         } else {
             pool[self.between(0, count as u64 - 1) as usize]
@@ -87,10 +101,37 @@ impl Routine {
         }
     }
 
+    // Only one follow-up per scene. The same recent-action and rest filters
+    // still apply when we actually start it.
+    fn follow_up(&mut self) -> Option<Pose> {
+        if self.paired {
+            return None;
+        }
+        let roll = self.between(0, 99);
+        match self.pose {
+            Pose::Wave if self.recent[1] == Pose::Idle => Some(Pose::Listen),
+            Pose::Drowse if roll < 62 && self.start >= self.nap_after => Some(Pose::Nap),
+            Pose::Drowse if roll < 78 => Some(Pose::Groom),
+            Pose::Nap => Some(if roll < 48 {
+                Pose::Stretch
+            } else {
+                Pose::Groom
+            }),
+            Pose::Sway if roll < 54 => Some(Pose::TailTap),
+            Pose::Listen if roll < 48 => Some(Pose::TailTap),
+            Pose::Chase if roll < 57 => Some(Pose::Listen),
+            Pose::TailTap if roll < 56 => Some(Pose::Hug),
+            Pose::Groom if roll < 33 => Some(Pose::Stretch),
+            _ => None,
+        }
+    }
+
     fn at(&mut self, ms: u64) -> (Pose, u64) {
         if ms < self.last_clock || ms - self.last_clock > 180_000 {
             // Resume quietly after work or system sleep. Never replay missed actions.
             self.pose = Pose::Idle;
+            self.follow = None;
+            self.paired = false;
             self.start = ms;
             self.span = self.between(1600, 4400);
             self.big_after = ms.saturating_add(6200);
@@ -103,7 +144,10 @@ impl Routine {
             if self.pose == Pose::Idle {
                 self.begin_action();
             } else {
+                self.follow = self.follow_up();
                 self.span = match self.between(0, 9) {
+                    _ if self.follow.is_some() => self.between(470, 1100),
+                    _ if self.paired => self.between(3500, 7300),
                     _ if large(self.pose) => self.between(3700, 7600),
                     0..=2 => self.between(1500, 2900),
                     3..=8 => self.between(3000, 5950),
@@ -213,6 +257,21 @@ mod tests {
         assert!(starts.windows(2).any(|p| p[1] - p[0] >= 9000));
         assert_eq!(behavior.at(0), (Pose::Idle, 0));
         assert_eq!(behavior.at(u64::MAX), (Pose::Idle, 0));
+    }
+
+    #[test]
+    fn paired_actions_pause_and_cancel_when_interrupted() {
+        let mut r = Routine::new(743);
+        assert_eq!(r.at(650), (Pose::Wave, 0));
+        assert_eq!(r.at(650 + WAVE_MS), (Pose::Idle, 0));
+        assert_eq!(r.follow, Some(Pose::Listen));
+        let then = r.start + r.span;
+        assert_eq!(r.at(then), (Pose::Listen, 0));
+        assert_eq!(r.at(then + LISTEN_MS), (Pose::Idle, 0));
+        assert!(r.follow.is_none());
+        r.follow = Some(Pose::TailTap);
+        assert_eq!(r.at(0), (Pose::Idle, 0));
+        assert!(r.follow.is_none());
     }
 
     #[test]
