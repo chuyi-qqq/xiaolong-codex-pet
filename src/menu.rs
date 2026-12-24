@@ -300,7 +300,7 @@ impl Sheet {
         self.txt(tr("收起", "Hide"), 228., 35., 12., true, VIOLET);
         let msg = match mood {
             Mood::Idle if p.lively => tr("自在玩耍中", "At play"),
-            Mood::Idle => tr("安静陪伴中", "Keeping you company"),
+            Mood::Idle => tr("安静陪伴中", "By your side"),
             Mood::Working => tr("正在敲键盘", "Typing"),
             Mood::Thinking => tr("正在思考", "Thinking"),
             Mood::Approval => tr("等你确认", "Needs approval"),
@@ -321,6 +321,17 @@ impl Sheet {
             false,
             FADE,
         );
+        let lock = [221., 59., 91., 26.];
+        self.boxed(lock, 12., if p.private { 0xfad9e8 } else { 0xeee8fa }, 235);
+        self.hit(58, lock, 12.);
+        let ink = if p.private { 0xb83368 } else { VIOLET };
+        self.line(
+            &arc([237., 70.], 3.5, 180., if p.private { 180. } else { 136. }),
+            ink,
+            1.5,
+        );
+        self.boxed([231.5, 70., 11., 7.5], 2., ink, 255);
+        self.txt(tr("隐私模式", "Privacy"), 249., 65., 12., true, ink);
         self.close();
         self.boxed([28., 97., 284., 98.], 17., 0xded5f0, 170);
         self.boxed(
@@ -329,49 +340,85 @@ impl Sheet {
             theme::pick(0xffffff, 0x39334f),
             235,
         );
-        self.hit(1, [28., 95., 284., 98.], 17.);
-        let first = lines
-            .first()
-            .map(String::as_str)
-            .unwrap_or(tr("正在读取用量", "Reading usage…"));
-        let token = lines.get(1).map(String::as_str).unwrap_or("");
-        let detail = lines.get(2).map(String::as_str).unwrap_or("");
-        self.txt(&heading(first), 44., 109., 12.5, true, FADE);
-        self.line(&[[284., 111.], [288., 115.], [284., 119.]], FADE, 1.5);
-        match (meter(token), meter(detail)) {
-            (Some((short, a, _)), Some((long, b, _))) => {
-                self.line(&[[162., 137.], [162., 173.]], 0xece7f6, 1.);
-                self.ring(62., short, a, false);
-                self.ring(193., long, b, false);
-            }
-            (Some((label, pct, remaining)), _) | (None, Some((label, pct, remaining))) => {
-                self.ring(66., label, pct, true);
-                self.line(&[[177., 137.], [177., 173.]], 0xece7f6, 1.);
-                self.txt(tr("距离重置", "Resets in"), 195., 136., 12., false, FADE);
-                self.txt(&time_left(remaining), 195., 155., 14., true, DARK);
-            }
-            _ => {
-                let mut text;
-                let shown = if english() && token.ends_with(" Token") {
-                    text = token.trim_end_matches(" Token").to_string();
-                    text.push_str(if text == "1" { " token" } else { " tokens" });
-                    text.as_str()
-                } else {
-                    token
-                };
-                self.txt(
-                    shown,
-                    44.,
-                    133.,
-                    if english() && shown.len() > 23 {
-                        13.
+        if p.private {
+            self.dot(68., 144., 24., 0xeee8fa);
+            self.line(
+                &[
+                    [56., 136.],
+                    [68., 130.],
+                    [80., 136.],
+                    [79., 146.],
+                    [75., 153.],
+                    [68., 158.],
+                    [61., 153.],
+                    [57., 146.],
+                    [56., 136.],
+                ],
+                VIOLET,
+                2.,
+            );
+            self.line(&[[63., 144.], [67., 148.], [74., 139.]], VIOLET, 2.);
+            self.txt(
+                tr("隐私模式已开启", "Privacy mode is on"),
+                105.,
+                120.,
+                16.,
+                true,
+                DARK,
+            );
+            self.txt(
+                tr("已隐藏会话名、额度和用量", "Names and usage are hidden"),
+                105.,
+                149.,
+                12.,
+                false,
+                FADE,
+            );
+        } else {
+            self.hit(1, [28., 95., 284., 98.], 17.);
+            let first = lines
+                .first()
+                .map(String::as_str)
+                .unwrap_or(tr("正在读取用量", "Reading usage…"));
+            let token = lines.get(1).map(String::as_str).unwrap_or("");
+            let detail = lines.get(2).map(String::as_str).unwrap_or("");
+            self.txt(&heading(first), 44., 109., 12.5, true, FADE);
+            self.line(&[[284., 111.], [288., 115.], [284., 119.]], FADE, 1.5);
+            match (meter(token), meter(detail)) {
+                (Some((short, a, _)), Some((long, b, _))) => {
+                    self.line(&[[162., 137.], [162., 173.]], 0xece7f6, 1.);
+                    self.ring(62., short, a, false);
+                    self.ring(193., long, b, false);
+                }
+                (Some((label, pct, remaining)), _) | (None, Some((label, pct, remaining))) => {
+                    self.ring(66., label, pct, true);
+                    self.line(&[[177., 137.], [177., 173.]], 0xece7f6, 1.);
+                    self.txt(tr("距离重置", "Resets in"), 195., 136., 12., false, FADE);
+                    self.txt(&time_left(remaining), 195., 155., 14., true, DARK);
+                }
+                _ => {
+                    let mut text;
+                    let shown = if english() && token.ends_with(" Token") {
+                        text = token.trim_end_matches(" Token").to_string();
+                        text.push_str(if text == "1" { " token" } else { " tokens" });
+                        text.as_str()
                     } else {
-                        17.
-                    },
-                    true,
-                    VIOLET,
-                );
-                self.txt(detail, 44., 161., 12., false, FADE);
+                        token
+                    };
+                    self.txt(
+                        shown,
+                        44.,
+                        133.,
+                        if english() && shown.len() > 23 {
+                            13.
+                        } else {
+                            17.
+                        },
+                        true,
+                        VIOLET,
+                    );
+                    self.txt(detail, 44., 161., 12., false, FADE);
+                }
             }
         }
         for (i, (id, name)) in [
@@ -589,6 +636,8 @@ impl Sheet {
                     if self.active == 3 { VIOLET } else { 0xffffff },
                 );
                 for (i, (id, s)) in [
+                    (56, tr("追泡泡", "Bubbles")),
+                    (57, tr("画星座", "Starlight")),
                     (49, tr("吹樱花", "Petals")),
                     (41, tr("飞一圈", "Fly")),
                     (42, tr("玩星星", "Star toss")),
@@ -614,7 +663,6 @@ impl Sheet {
                 {
                     let x = 34. + (i % 3) as f32 * 92.;
                     let y = 205. + (i / 3) as f32 * 30.;
-                    let x = if i == 18 { 126. } else { x };
                     self.boxed(
                         [x, y, 86., 28.],
                         10.,
@@ -996,18 +1044,19 @@ impl Popup {
             }
         }
     }
-    pub fn update(&mut self, p: &Prefs, snap: bridge::Snapshot) {
+    pub fn update(&mut self, p: &Prefs, snap: &bridge::Snapshot) {
         if self.active && self.tab == 100 && self.stamp.elapsed().as_millis() >= 800 {
             self.stamp = Instant::now();
             if self.mood != snap.mood || self.view != snap.lines || self.task != snap.task {
-                self.view = snap.lines;
-                self.task = snap.task;
+                self.view.clone_from(&snap.lines);
+                self.task.clone_from(&snap.task);
                 self.mood = snap.mood;
                 self.draw(p)
             }
         }
     }
-    pub fn refresh_language(&mut self, snap: bridge::Snapshot) {
+    pub fn refresh_content(&mut self, snap: bridge::Snapshot) {
+        self.mood = snap.mood;
         self.view = snap.lines;
         self.task = snap.task;
         unsafe {
@@ -1128,7 +1177,7 @@ impl Popup {
                 self.draw(p);
                 None
             }
-            4 | 6 | 25..=29 | 50..=53 | 55 | 60..=63 | 70..=72 => Some(action),
+            4 | 6 | 25..=29 | 50..=53 | 55 | 58 | 60..=63 | 70..=72 => Some(action),
             _ => {
                 self.hide();
                 Some(action)
@@ -1176,6 +1225,13 @@ mod tests {
             m.message = WM_LBUTTONUP;
             popup.event(&m, p)
         };
+        for enabled in [true, false] {
+            assert_eq!(click(&mut popup, 58, &p), Some(58));
+            p.private = enabled;
+            popup.redraw(&p);
+            assert!(popup.active);
+            assert_eq!(popup.hits.iter().any(|h| h.id == 1), !enabled);
+        }
         for id in [72, 71, 70] {
             assert_eq!(click(&mut popup, id, &p), Some(id));
             assert!(popup.active);
@@ -1206,6 +1262,7 @@ mod tests {
         }
         let p = Prefs {
             night: std::env::var_os("XL_NIGHT").is_some(),
+            private: std::env::var_os("XL_PRIVATE").is_some(),
             language: if english() {
                 Language::En
             } else {
@@ -1227,6 +1284,10 @@ mod tests {
                 );
             } else {
                 sheet.page(page, &p, true)
+            }
+            if page == 100 {
+                assert!(sheet.targets.iter().any(|h| h.id == 58));
+                assert_eq!(sheet.targets.iter().any(|h| h.id == 1), !p.private);
             }
             for (i, h) in sheet.targets.iter().enumerate() {
                 assert!(h.x >= 0. && h.y >= 0. && h.x + h.w <= WIDTH && h.y + h.h <= HEIGHT);

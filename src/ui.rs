@@ -107,6 +107,7 @@ struct Prefs {
     show_quota: bool,
     show_task: bool,
     show_names: bool,
+    private: bool,
     night: bool,
     roam: bool,
     topmost: bool,
@@ -115,6 +116,12 @@ struct Prefs {
     opacity: u8,
     language: Language,
 }
+impl Prefs {
+    fn titles_enabled(&self) -> bool {
+        !self.private && self.show_names && self.show_task
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
@@ -129,6 +136,7 @@ impl Default for Prefs {
             show_quota: true,
             show_task: true,
             show_names: true,
+            private: false,
             night: false,
             roam: true,
             topmost: true,
@@ -570,6 +578,7 @@ struct Scene {
     petted: Instant,
     popup: Popup,
     bridge: Bridge,
+    recent: Option<(Instant, bridge::Snapshot)>,
     surface: Surface,
     pos: POINT,
     dpi: u32,
@@ -708,6 +717,8 @@ impl Scene {
                 "XiaoLong · {} active tasks",
                 snap.active
             )
+        } else if let Some(seconds) = snap.elapsed_secs {
+            format!("{} · {}", status(&snap.task), panel::elapsed_label(seconds))
         } else if snap.task.is_empty() || snap.task == "暂无任务" {
             tr("小珑 · 额度与用量", "XiaoLong · Usage").into()
         } else {
@@ -859,7 +870,12 @@ impl Scene {
     }
     fn frame(&mut self) {
         let now = Instant::now();
-        let snap = self.bridge.snapshot();
+        // Keep drawing independent of the slower local usage feed.
+        let (stamp, snap) = self
+            .recent
+            .take()
+            .filter(|(time, _)| now.duration_since(*time) < Duration::from_millis(120))
+            .unwrap_or_else(|| (now, self.bridge.snapshot()));
         if self.in_tray
             && !self
                 .resident
@@ -969,6 +985,8 @@ impl Scene {
                         Pose::Fly => tr("演示 · 飞一圈", "Demo · Flying"),
                         Pose::Toss => tr("演示 · 玩星星", "Demo · Star toss"),
                         Pose::Chase => tr("演示 · 追蝴蝶", "Demo · Chasing a butterfly"),
+                        Pose::Bubbles => tr("演示 · 追泡泡", "Demo · Bubbles"),
+                        Pose::Constellation => tr("演示 · 画星座", "Demo · Starlight"),
                         Pose::Blossom => tr("演示 · 吹樱花", "Demo · Blowing petals"),
                         Pose::Heart => tr("演示 · 比个心", "Demo · Heart"),
                         Pose::Sway => tr("演示 · 晃晃脚", "Demo · Swinging feet"),
@@ -1019,27 +1037,29 @@ impl Scene {
         }
         if self.popup.is_open() {
             self.badge.hide();
-            self.popup.update(&self.prefs, snap);
+            self.popup.update(&self.prefs, &snap);
         } else if self.card.is_none()
             && !self.panel.moving()
             && self.bubble.is_none()
-            && (self.prefs.show_task || self.prefs.show_quota)
+            && (self.prefs.show_task || (self.prefs.show_quota && !self.prefs.private))
         {
             let task = self.prefs.show_task.then_some(snap.task.as_str());
-            let lines = if self.prefs.show_quota {
+            let lines = if self.prefs.show_quota && !self.prefs.private {
                 snap.lines.as_slice()
             } else {
                 &[]
             };
-            self.badge.tasks(if self.prefs.show_task {
-                &snap.tasks
-            } else {
-                &[]
-            });
+            self.badge
+                .tasks(if self.prefs.show_task && !self.prefs.private {
+                    &snap.tasks
+                } else {
+                    &[]
+                });
             self.badge.badge(self.rect(), self.dpi, task, lines);
         } else {
             self.badge.hide();
         }
+        self.recent = Some((stamp, snap));
         unsafe {
             SetTimer(
                 self.hwnd,
@@ -1136,10 +1156,14 @@ impl Scene {
         }
     }
     fn command(&mut self, id: u32) {
+        self.recent = None;
         if id != 1 && id != 2 {
             self.hide()
         }
         match id {
+            1 | 2 if self.prefs.private => {
+                self.tip(tr("隐私模式已开启", "Privacy mode is on"));
+            }
             1 | 2 => {
                 if id == 1 && self.card.is_some() {
                     self.close_card();
@@ -1238,6 +1262,25 @@ impl Scene {
                     }
                 }
             }
+            58 => {
+                self.prefs.private = !self.prefs.private;
+                self.panel.pinned = false;
+                self.panel.tasks(&[]);
+                self.badge.hide();
+                self.badge.tasks(&[]);
+                self.bridge.set_titles(self.prefs.titles_enabled());
+                self.resident.reset_hint();
+                let snap = self.bridge.snapshot();
+                if self.in_tray
+                    && !self
+                        .resident
+                        .tray_hint(self.hwnd, self.icon, &snap, &self.prefs)
+                {
+                    self.reconnect_tray();
+                }
+                self.popup.refresh_content(snap);
+                self.persist();
+            }
             27..=29 | 53 => {
                 let toggle = match id {
                     27 => &mut self.prefs.show_quota,
@@ -1246,8 +1289,7 @@ impl Scene {
                     _ => &mut self.prefs.roam,
                 };
                 *toggle = !*toggle;
-                self.bridge
-                    .set_titles(self.prefs.show_names && self.prefs.show_task);
+                self.bridge.set_titles(self.prefs.titles_enabled());
                 self.persist();
             }
             25 => {
@@ -1265,6 +1307,7 @@ impl Scene {
             26 => {
                 self.prefs.local = !self.prefs.local;
                 self.bridge.set_local_source(self.prefs.local);
+                self.popup.refresh_content(self.bridge.snapshot());
                 self.persist();
                 self.tip(if self.prefs.local {
                     tr("已开启近期用量快照", "Local usage enabled")
@@ -1272,6 +1315,8 @@ impl Scene {
                     tr("已关闭近期用量快照", "Local usage disabled")
                 });
             }
+            56 => self.short_action(Pose::Bubbles, art::BUBBLES_MS),
+            57 => self.short_action(Pose::Constellation, art::CONSTELLATION_MS),
             49 => self.short_action(Pose::Blossom, art::BLOSSOM_MS),
             48 => self.short_action(Pose::Chase, art::CHASE_MS),
             41 => self.short_action(Pose::Fly, art::FLY_MS),
@@ -1338,7 +1383,7 @@ impl Scene {
                     self.prefs.language = lang;
                     lang.apply();
                     self.badge.hide();
-                    self.popup.refresh_language(self.bridge.snapshot());
+                    self.popup.refresh_content(self.bridge.snapshot());
                     unsafe {
                         SetWindowTextW(
                             self.hwnd,
@@ -1440,10 +1485,17 @@ impl Scene {
             }
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             if self.demo.is_none() {
-                self.tip(tr(
-                    "左击状态栏看用量 · 右击设置",
-                    "Click the badge for usage · Right-click for settings",
-                ))
+                self.tip(if self.prefs.private {
+                    tr(
+                        "隐私模式已开启 · 右击设置",
+                        "Privacy is on · Right-click for settings",
+                    )
+                } else {
+                    tr(
+                        "左击状态栏看用量 · 右击设置",
+                        "Click the badge for usage · Right-click for settings",
+                    )
+                })
             }
             SetTimer(self.hwnd, 1, 40, None);
             let mut msg = MSG::default();
@@ -1615,7 +1667,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
         });
         let surface = Surface::new(n)?;
         let bridge = Bridge::start(root.clone(), prefs.local);
-        bridge.set_titles(prefs.show_names && prefs.show_task);
+        bridge.set_titles(prefs.titles_enabled());
         let hicon = icon();
         let now = Instant::now();
         let result = {
@@ -1627,6 +1679,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
                 art,
                 icon: hicon,
                 bridge,
+                recent: None,
                 dpi,
                 pos,
                 panel: Panel::new(hwnd),
@@ -1764,11 +1817,13 @@ fn check_render(root: PathBuf) -> Result<(), String> {
             bridge::TaskRow {
                 name: "动作与菜单".into(),
                 state: "等确认",
+                elapsed_secs: Some(110),
                 tokens: Some(101),
             },
             bridge::TaskRow {
                 name: "兼容性检查".into(),
                 state: "进行中",
+                elapsed_secs: None,
                 tokens: None,
             },
         ]);
@@ -1904,7 +1959,15 @@ mod tests {
         let prefs: Prefs =
             serde_json::from_str(r#"{"scale":168,"local":false,"pos":[-200,150]}"#).unwrap();
         assert!(prefs.roam && prefs.show_quota && prefs.show_task);
-        assert!(!prefs.local);
+        assert!(!prefs.local && !prefs.private);
+        assert!(prefs.titles_enabled());
+        let private = Prefs {
+            private: true,
+            ..Prefs::default()
+        };
+        assert!(!private.titles_enabled());
+        let saved: Prefs = serde_json::from_slice(&serde_json::to_vec(&private).unwrap()).unwrap();
+        assert!(saved.private && saved.show_names && saved.show_quota);
         assert_eq!(prefs.language, Language::System);
         for lang in [Language::En, Language::Zh, Language::System] {
             let p = Prefs {

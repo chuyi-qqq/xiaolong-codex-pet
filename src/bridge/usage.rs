@@ -80,7 +80,12 @@ impl Stream {
             return;
         }
         if e.mood == Mood::Working {
-            if self.closed == Some(e.turn) {
+            if self.closed == Some(e.turn)
+                || self
+                    .turn
+                    .as_ref()
+                    .is_some_and(|t| t.id != e.turn && e.stamp < t.started)
+            {
                 return;
             }
             if !self.turn.as_ref().is_some_and(|t| t.id == e.turn) {
@@ -113,9 +118,15 @@ impl Stream {
                     self.reported = Some((e.stamp * 1000, report));
                 }
             }
+        } else if e.session_abort() {
+            if self.turn.as_ref().is_some_and(|t| t.started <= e.stamp) {
+                self.closed = self.turn.take().map(|t| t.id);
+            }
         } else {
             self.closed = Some(e.turn);
-            self.turn = None;
+            if self.turn.as_ref().is_some_and(|t| t.id == e.turn) {
+                self.turn = None;
+            }
         }
     }
 
@@ -271,8 +282,35 @@ mod tests {
             child,
             mood: Mood::Working,
             stamp: 105,
+            started_at: Some(105),
             reported: None,
         }
+    }
+
+    #[test]
+    fn late_terminal_does_not_erase_another_turn() {
+        let mut book = Ledger::default();
+        book.tick(Some(0), 160);
+        let s = book.stream(7).unwrap();
+        s.activity(&Activity {
+            reported: Some(Usage {
+                turn: Some(71),
+                ..Default::default()
+            }),
+            ..start(false)
+        });
+        s.activity(&Activity {
+            turn: 8,
+            mood: Mood::Done,
+            stamp: 120,
+            ..start(false)
+        });
+        s.activity(&Activity {
+            turn: 7,
+            stamp: 100,
+            ..start(false)
+        });
+        assert_eq!(book.turn_totals(), vec![(9, 71)]);
     }
 
     #[test]

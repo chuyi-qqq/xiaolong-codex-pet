@@ -975,22 +975,29 @@ fn card_content(
             let top = view.detail_top();
             labels.push(make(
                 tr("活跃会话", "Active sessions"),
-                [37, top + 15, 170, 11],
+                [37, top + 15, 150, 11],
                 12,
                 true,
                 DETAIL,
             ));
             labels.push(make(
+                tr("用时", "Elapsed"),
+                [158, top + 15, 211, 11],
+                11,
+                false,
+                DETAIL,
+            ));
+            labels.push(make(
                 tr("状态", "Status"),
-                [185, top + 15, 227, 11],
+                [214, top + 15, 255, 11],
                 12,
                 false,
                 DETAIL,
             ));
             labels.push(
                 make(
-                    tr("任务 Token", "Task tokens"),
-                    [234, top + 15, 316, 11],
+                    tr("Token", "Tokens"),
+                    [259, top + 15, 315, 11],
                     12,
                     false,
                     DETAIL,
@@ -999,11 +1006,16 @@ fn card_content(
             );
             for (i, r) in tasks.iter().enumerate() {
                 let y = top + 41 + i as i32 * 26;
-                labels.push(make(&r.name, [40, y, 174, 11], 13, true, INK));
+                labels.push(make(&r.name, [40, y, 148, 11], 12, true, INK));
+                let elapsed = r
+                    .elapsed_secs
+                    .map(elapsed_label)
+                    .unwrap_or_else(|| "—".into());
+                labels.push(make(&elapsed, [155, y, 207, 11], 11, false, DETAIL));
                 labels.push(make(
                     status_text(r.state),
-                    [180, y, 228, 11],
-                    12,
+                    [208, y, 256, 11],
+                    11,
                     false,
                     if r.state == "等确认" {
                         [145, 77, 12]
@@ -1012,7 +1024,7 @@ fn card_content(
                     },
                 ));
                 labels.push(
-                    make(&number(r.tokens, 10), [229, y, 315, 11], 12, true, INK).align_right(),
+                    make(&number(r.tokens, 8), [256, y, 315, 11], 11, true, INK).align_right(),
                 );
             }
         }
@@ -1435,6 +1447,15 @@ fn badge_parts(task: &str, lines: &[String]) -> Vec<(Mark, String)> {
         View::Waiting(_) => items.push((Mark::Missing, tr("暂无用量", "No usage").into())),
     }
     items
+}
+
+pub(super) fn elapsed_label(seconds: u64) -> String {
+    let clock = format!("{:02}:{:02}", (seconds / 60) % 60, seconds % 60);
+    if seconds >= 3600 {
+        format!("{}:{clock}", seconds / 3600)
+    } else {
+        clock
+    }
 }
 
 fn roster_height(tasks: &[TaskRow]) -> i32 {
@@ -2352,6 +2373,13 @@ mod tests {
         );
     }
     #[test]
+    fn task_clocks_do_not_wrap_at_one_hour() {
+        assert_eq!(elapsed_label(8), "00:08");
+        assert_eq!(elapsed_label(3599), "59:59");
+        assert_eq!(elapsed_label(3601), "1:00:01");
+    }
+
+    #[test]
     fn task_panel_previews() {
         if std::env::var_os("XL_EN").is_some() {
             crate::language::Language::En.apply();
@@ -2362,16 +2390,19 @@ mod tests {
             TaskRow {
                 name: tr("绘制月球地图", "Map the Moon").into(),
                 state: "等确认",
+                elapsed_secs: Some(180),
                 tokens: Some(12_000),
             },
             TaskRow {
                 name: tr("设计星空配色", "Pick star colors").into(),
                 state: "进行中",
+                elapsed_secs: Some(600),
                 tokens: Some(6_000),
             },
             TaskRow {
                 name: tr("整理星座图鉴", "Sort star charts").into(),
                 state: "思考中",
+                elapsed_secs: None,
                 tokens: None,
             },
         ];

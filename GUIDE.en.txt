@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.7.0    Windows x64
+XiaoLong · Moon Blossom    0.8.0    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -18,7 +18,8 @@ CONTROLS
   Click the badge, the lower half of the pet or the tray icon to see tasks and usage.
   Tap her head or cheek for a reaction. Drag to carry her, release to land.
   Right-click for settings. Use the back arrow or Left to go back. Esc closes the menu.
-  Activities lets you play a gesture or the full sequence. Turn off Roam and fly to
+  Try Bubbles or Starlight under Activities. Watch her eyes follow a bubble or a
+  moving star. You can also play the full sequence. Turn off Roam and fly to
   keep her nearby. Idle animations pause when an active task takes priority.
   Appearance lets you choose a size, enable edge peeking, select a skin or turn on
   Night mode. Switching themes keeps the original colors of the character.
@@ -53,7 +54,16 @@ TASKS AND PRIVACY
   shown, approval requests first. Extra tasks appear as a count.
   Click to see per-task tokens. All active shows a total only when every active
   task has attributable usage. A dash means unknown. Zero means an observed zero.
-  Before screen sharing, consider turning off Codex → Show names for multiple tasks.
+  Elapsed time starts at a recorded task start and includes approval waits. The
+  clock appears in the title for a single task or in each row for multiple tasks.
+  Missing start records leave the clock hidden or marked with a dash.
+
+SCREEN SHARING
+  Right-click and choose Privacy. Only the task status remains if enabled.
+  Names, quota and usage are hidden on the badge, menu, card and tray. Privacy
+  pauses title lookup. Choose Privacy again to restore the previous settings.
+  Local counters continue unless you disable local reading under Codex.
+  To hide names alone, turn off Codex → Show names for multiple tasks.
   Titles may contain private information or old names. With local reading, task
   display and names enabled, XiaoLong matches titles in the final 128 KiB of the
   local session_index.jsonl only during concurrent tasks. Filtered or missing titles

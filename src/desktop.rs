@@ -138,7 +138,7 @@ fn hint(task: &str, lines: &[String], p: &Prefs, hidden: bool) -> String {
         first.push_str(" · ");
         first.push_str(status(task))
     }
-    if p.show_quota {
+    if p.show_quota && !p.private {
         for (label, left, _) in lines.iter().skip(1).filter_map(|s| menu::meter(s)).take(2) {
             let title = match label {
                 "7 天" => tr("周", "Week"),
@@ -150,6 +150,8 @@ fn hint(task: &str, lines: &[String], p: &Prefs, hidden: bool) -> String {
     }
     let action = if hidden {
         tr("左击恢复小珑", "Click to restore")
+    } else if p.private {
+        tr("隐私模式", "Privacy mode")
     } else {
         tr("左击查看用量", "Click for usage")
     };
@@ -165,9 +167,10 @@ pub(super) fn cadence(pose: Pose, eco: bool, dragging: bool) -> u32 {
     }
     match pose {
         Pose::Idle | Pose::Wait | Pose::Think | Pose::Type | Pose::Sad if eco => 100,
-        Pose::Idle | Pose::Chase | Pose::Blossom => 40,
+        _ if eco => 67,
+        Pose::Idle | Pose::Chase | Pose::Blossom | Pose::Bubbles | Pose::Constellation => 40,
         Pose::Sad | Pose::Wait | Pose::Think => 54,
-        Pose::Drag | Pose::Land | Pose::Cheer | Pose::Pet if !eco => 16,
+        Pose::Drag | Pose::Land | Pose::Cheer | Pose::Pet => 16,
         Pose::Type => 32,
         _ => 48,
     }
@@ -221,6 +224,16 @@ mod tests {
         let lines = ["Codex 快照".into(), "7 天 余 46% · 72:00:00".into()];
         let s = hint("任务进行中", &lines, &Prefs::default(), true);
         assert!(s.contains("周 46%") && s.contains("左击恢复") && !s.contains("5小时"));
+        let safe = hint(
+            "任务进行中",
+            &lines,
+            &Prefs {
+                private: true,
+                ..Prefs::default()
+            },
+            false,
+        );
+        assert!(!safe.contains('%') && safe.contains("隐私模式"));
         let p = Prefs {
             show_quota: false,
             show_task: false,
@@ -235,6 +248,9 @@ mod tests {
     fn reduced_motion_keeps_drag_fast() {
         assert!(cadence(Pose::Idle, true, false) > cadence(Pose::Idle, false, false));
         assert_eq!(cadence(Pose::Drag, true, true), 25);
+        for (pose, _) in crate::art::DEMO {
+            assert!(cadence(pose, true, false) >= 67);
+        }
         assert_eq!(alpha(40, true), 255);
         assert_eq!(alpha(60, false), 153);
         assert_eq!(alpha(0, false), 102);

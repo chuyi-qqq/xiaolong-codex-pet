@@ -41,6 +41,7 @@ pub enum Mood {
 pub struct Snapshot {
     pub mood: Mood,
     pub active: usize,
+    pub elapsed_secs: Option<u64>,
     pub tasks: Vec<TaskRow>,
     pub task: String,
     pub tokens: Option<u64>,
@@ -64,6 +65,7 @@ pub struct Usage {
 struct Turn {
     id: u64,
     change: Instant,
+    started: Option<Instant>,
     mood: Mood,
     local: bool,
     // Only the local lifecycle event can distinguish a successful terminal result
@@ -146,6 +148,10 @@ impl Model {
             return;
         };
         let resolved = e.mood != Mood::Working;
+        let started = e
+            .started_at
+            .and_then(|at| e.stamp.checked_sub(at))
+            .and_then(|elapsed| change.checked_sub(Duration::from_secs(elapsed)));
         // An older tail can be rediscovered after a newer turn has already finished.
         if !resolved
             && self.turns.iter().any(|t| {
@@ -161,7 +167,10 @@ impl Model {
             let prior = &mut self.turns[i];
             prior.session.get_or_insert(e.session);
             prior.root.get_or_insert(e.root);
-            if e.reported.is_some() && prior.active() && prior.local {
+            if let Some(start) = started {
+                prior.started = Some(prior.started.map_or(start, |old| old.min(start)));
+            }
+            if e.reported.is_some() && prior.active() {
                 prior.change = prior.change.max(change);
             }
             // Tool/approval hooks outrank a delayed start. A final result can still
@@ -174,11 +183,15 @@ impl Model {
             }
             self.turns.remove(i);
         }
-        // Only one foreground turn runs at a time in a given root session.
-        self.turns
-            .retain(|t| t.session != Some(e.session) || !t.active() || t.change > change);
+        // A delayed terminal event is scoped to its own turn. Only an unkeyed
+        // abort can terminate a different active turn in the same session.
+        if !resolved || e.session_abort() {
+            self.turns
+                .retain(|t| t.session != Some(e.session) || !t.active() || t.change > change);
+        }
         self.turns.push_front(Turn {
             id: e.turn,
+            started,
             mood: e.mood,
             change,
             local: true,
@@ -222,6 +235,7 @@ impl Model {
                 }
             }
         };
+        let mut started = (p.event == Event::UserPromptSubmit).then(Instant::now);
         let mut session = None;
         let mut root = None;
         if let Some(i) = self.turns.iter().position(|t| t.id == p.turn) {
@@ -239,12 +253,14 @@ impl Model {
             if next == Mood::Done && matches!(last.mood, Mood::Error | Mood::Unknown) {
                 next = Mood::Unknown;
             }
+            started = last.started.or(started);
             session = last.session;
             root = last.root;
             self.turns.remove(i);
         }
         self.turns.push_front(Turn {
             id: p.turn,
+            started,
             change: Instant::now(),
             mood: next,
             local: false,
@@ -291,6 +307,7 @@ impl Model {
                 };
                 let code = (t.session.unwrap_or(t.id) % 10000) as u16;
                 TaskRow {
+                    elapsed_secs: t.started.map(|at| at.elapsed().as_secs()),
                     name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
                         Mood::Approval => "等确认",
@@ -331,6 +348,7 @@ impl Model {
                 } else {
                     tr_format!("另有 {} 个任务", "{} more tasks", items.len() - 4)
                 },
+                elapsed_secs: None,
                 state: "活跃",
                 tokens: None,
             })
@@ -428,14 +446,18 @@ impl Model {
                 ]
             });
         let mut usage = self.usage;
-        if active != 1
-            || !self.turns.iter().any(|t| {
-                t.active() && t.change.elapsed().as_secs() < 900 && Some(t.id) == self.usage_turn
-            })
-        {
-            usage.turn = None;
-        }
+        let current = self.visible().next().filter(|_| active == 1);
+        usage.turn = current.and_then(|t| {
+            self.per_task
+                .iter()
+                .find(|(id, _)| *id == t.id)
+                .map(|(_, n)| *n)
+                .or_else(|| usage.turn.filter(|_| Some(t.id) == self.usage_turn))
+        });
         Snapshot {
+            elapsed_secs: current
+                .and_then(|t| t.started)
+                .map(|at| at.elapsed().as_secs()),
             mood,
             active,
             tasks: if active > 1 {
@@ -804,6 +826,52 @@ mod tests {
     }
 
     #[test]
+    fn delayed_stop_keeps_the_new_turn_clock_and_tokens() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let start = rollout::Activity {
+            session: 11,
+            root: 2,
+            child: false,
+            turn: 2,
+            mood: Mood::Working,
+            stamp: now - 74,
+            reported: None,
+            started_at: Some(now - 4080),
+        };
+        m.observe(start.clone());
+        m.apply(packet(Event::PermissionRequest, 2));
+        m.observe(rollout::Activity {
+            stamp: now,
+            turn: 1,
+            root: 1,
+            mood: Mood::Done,
+            ..start.clone()
+        });
+        m.per_task = vec![(2, 105)];
+        let view = m.snapshot();
+        assert_eq!(view.mood, Mood::Approval);
+        assert_eq!(view.usage.turn, Some(105));
+        assert!(view.elapsed_secs.unwrap() >= 4080);
+        m.observe(rollout::Activity {
+            stamp: now,
+            session: 12,
+            turn: 3,
+            root: 3,
+            reported: Some(Usage::default()),
+            started_at: None,
+            ..start
+        });
+        let view = m.snapshot();
+        assert!(view.elapsed_secs.is_none());
+        assert!(view.tasks[0].elapsed_secs.unwrap() >= 4080);
+        assert_eq!(view.tasks[1].elapsed_secs, None);
+    }
+
+    #[test]
     fn local_events_do_not_override_hooks_or_repeat_completion() {
         let mut m = Model::default();
         let now = SystemTime::now()
@@ -812,6 +880,7 @@ mod tests {
             .as_secs();
         let event = |turn, mood| rollout::Activity {
             reported: None,
+            started_at: None,
             session: 1,
             root: turn,
             child: false,
@@ -844,6 +913,7 @@ mod tests {
             .as_secs();
         let event = |session, turn, mood| rollout::Activity {
             reported: None,
+            started_at: None,
             session,
             root: turn,
             child: false,
@@ -883,6 +953,7 @@ mod tests {
             stamp,
             child: false,
             reported: None,
+            started_at: None,
         };
         m.observe(event(2, Mood::Done, now));
         m.observe(event(1, Mood::Working, now - 12));
@@ -903,6 +974,7 @@ mod tests {
             .as_secs();
         m.observe(rollout::Activity {
             reported: None,
+            started_at: None,
             session: 1,
             root: 1,
             child: false,
@@ -923,6 +995,7 @@ mod tests {
             .as_secs();
         let event = |turn, mood| rollout::Activity {
             reported: None,
+            started_at: None,
             session: turn,
             turn,
             mood,

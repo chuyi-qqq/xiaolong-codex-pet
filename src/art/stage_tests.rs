@@ -2,6 +2,13 @@ use super::*;
 
 fn scene(i: usize) -> (Pose, u64, f32) {
     let ms = i as u64 * 1000 / 30;
+    if std::env::var_os("XL_SKY").is_some() {
+        return match ms {
+            0..4600 => (Pose::Bubbles, ms, 0.),
+            4600..9700 => (Pose::Constellation, ms - 4600, 0.),
+            _ => (Pose::Idle, ms - 9700, 0.),
+        };
+    }
     if std::env::var_os("XL_SHOWCASE").is_some() {
         return match ms {
             0..4800 => (Pose::Blossom, ms, 0.),
@@ -70,7 +77,13 @@ fn render_2d_gallery() {
     }
     let n = if root.is_some() { 480 } else { 128 };
     let art = Art::new(n);
-    let frames = if root.is_some() { 540 } else { 28 };
+    let frames = if root.is_none() {
+        28
+    } else if std::env::var_os("XL_SKY").is_some() {
+        300
+    } else {
+        540
+    };
     for i in 0..frames {
         let at = if root.is_some() { i } else { i * 19 };
         let f = at as f32 / 30.;

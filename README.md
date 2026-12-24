@@ -14,7 +14,7 @@ Windows x64　·　Rust　·　English / 简体中文　·　No extra sign-in
 
 </div>
 
-XiaoLong chases butterflies, catches stars and naps while you work. When Codex gets busy, she pulls out a keyboard. A badge above her head shows active tasks and puts requests for approval first.
+XiaoLong follows bubbles, draws a heart in the stars and naps while you work. When Codex gets busy, she pulls out a keyboard. A badge above her head shows active tasks and puts requests for approval first.
 
 ## Get started
 
@@ -26,7 +26,7 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 <tr><th>Day</th><th>Night</th></tr>
 <tr><td><img src="docs/media/day-en.png" width="302" alt="XiaoLong's light menu with the English option selected"></td><td><img src="docs/media/night-en.png" width="302" alt="XiaoLong's dark menu"></td></tr>
 <tr><th>Task badge</th><th>Usage details</th></tr>
-<tr><td valign="top"><img src="docs/media/tasks-en.png" width="275" alt="Three sample sessions with separate statuses"><br><br>Click the badge to see usage. The list collapses when only one task remains.<br><br>All screenshots use simulated data.</td><td><img src="docs/media/usage-en.png" width="302" alt="Weekly quota, per-task tokens, cache hit rate and average output"></td></tr>
+<tr><td valign="top"><img src="docs/media/tasks-en.png" width="275" alt="Three sample sessions with separate statuses"><br><br>Click the badge to see elapsed time and token counts by task. The list collapses when only one task remains.<br><br>All screenshots use simulated data.</td><td><img src="docs/media/usage-en.png" width="302" alt="Weekly quota, per-task tokens, cache hit rate and average output"></td></tr>
 </table>
 
 | To | Try |
@@ -34,7 +34,7 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 | Check usage | Click the badge, the lower half of the pet or the tray icon. Pin the card to keep it open |
 | Play | Tap her head or cheek, drag and release, or choose **Activities** |
 | Change the theme | **Appearance → Night mode** |
-| Hide titles before screen sharing | **Codex → Show names for multiple tasks** off |
+| Share your screen | Right-click → **Privacy** to hide names, quota and token counts. Click again to restore your previous choices |
 | Launch with Codex | **Codex → Launch with Codex** adds a per-user watcher after confirmation |
 | Open both once | Run **start-together.exe** with the Microsoft Store version of Codex |
 | Choose install and data folders | Run **pet-setup.exe**. Windows registration and hooks are optional |
@@ -43,6 +43,8 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 ## What the numbers mean
 
 - XiaoLong runs on its own. By default it reads the tails and new events of up to four recent local Codex session files. Turn this off under **Codex**. The pet makes no model calls or online quota requests.
+- Privacy mode keeps the task status visible if enabled. It stops title lookup and hides usage on the menu, badge, detail card and tray. Local usage tracking continues unless you turn it off under **Codex**.
+- Elapsed time includes waiting for approval. A missing start event leaves the clock blank or marked **—**.
 - When multiple tasks are active, XiaoLong can match titles from the last 128 KiB of local `session_index.jsonl`. Names are on by default and may contain private information. Missing or filtered titles fall back to task numbers. The badge lists up to four tasks and counts the rest.
 - Events may be incomplete or delayed. A finished turn does not guarantee passing tests. Review approval requests in Codex.
 - The card shows only quota windows reported by a valid local snapshot. Weekly tokens count observed changes since Monday at local midnight. Restarts and missing records can lower totals. Output speed averages the last 60 seconds, including reasoning and wait time. Cache hits are percentages. **—** means unknown.

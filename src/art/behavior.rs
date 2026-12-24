@@ -38,10 +38,10 @@ impl Routine {
 
     fn begin_action(&mut self) {
         // Never select a work, approval, or completion gesture spontaneously.
-        let mut pool = [(Pose::Idle, 0); 13];
-        let mut count = 0;
-        for item in [
+        let mut pool = [
             (Pose::Chase, CHASE_MS),
+            (Pose::Bubbles, BUBBLES_MS),
+            (Pose::Constellation, CONSTELLATION_MS),
             (Pose::Blossom, BLOSSOM_MS),
             (Pose::Sway, SWAY_MS),
             (Pose::Peek, PEEK_MS),
@@ -54,8 +54,10 @@ impl Routine {
             (Pose::Toss, TOSS_MS),
             (Pose::Fly, FLY_MS),
             (Pose::Hop, HOP_MS),
-        ] {
-            let pose = item.0;
+        ];
+        let mut count = 0;
+        for i in 0..pool.len() {
+            let pose = pool[i].0;
             if self.recent.contains(&pose)
                 || (self.start < self.big_after && large(pose))
                 || (self.start < self.trip_after && matches!(pose, Pose::Fly | Pose::Hop))
@@ -63,7 +65,7 @@ impl Routine {
             {
                 continue;
             }
-            pool[count] = item;
+            pool[count] = pool[i];
             count += 1;
         }
         (self.pose, self.span) = if self.recent[0] == Pose::Idle && self.start == 650 {
@@ -117,7 +119,14 @@ impl Routine {
 fn large(pose: Pose) -> bool {
     matches!(
         pose,
-        Pose::Chase | Pose::Blossom | Pose::Toss | Pose::Fly | Pose::Hop | Pose::Wave
+        Pose::Chase
+            | Pose::Blossom
+            | Pose::Bubbles
+            | Pose::Constellation
+            | Pose::Toss
+            | Pose::Fly
+            | Pose::Hop
+            | Pose::Wave
     )
 }
 

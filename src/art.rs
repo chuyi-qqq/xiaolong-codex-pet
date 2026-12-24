@@ -15,6 +15,8 @@ mod effects;
 mod eyes;
 #[path = "art/rig.rs"]
 mod rig;
+#[path = "art/sky.rs"]
+mod sky;
 #[cfg(test)]
 #[path = "art/stage_tests.rs"]
 mod stage_tests;
@@ -57,6 +59,8 @@ pub enum Pose {
     Hop,
     Chase,
     Blossom,
+    Bubbles,
+    Constellation,
 }
 
 pub const WAVE_MS: u64 = 1900;
@@ -73,11 +77,15 @@ pub const HOP_MS: u64 = 1650;
 
 pub const BLOSSOM_MS: u64 = 4800;
 pub const CHASE_MS: u64 = 6800;
-pub const DEMO: [(Pose, u64); 21] = [
+pub const BUBBLES_MS: u64 = 4600;
+pub const CONSTELLATION_MS: u64 = 5100;
+pub const DEMO: [(Pose, u64); 23] = [
     (Pose::Idle, 650),
     (Pose::Wave, WAVE_MS),
     (Pose::Fly, FLY_MS),
     (Pose::Chase, CHASE_MS),
+    (Pose::Bubbles, BUBBLES_MS),
+    (Pose::Constellation, CONSTELLATION_MS),
     (Pose::Blossom, BLOSSOM_MS),
     (Pose::Sway, SWAY_MS),
     (Pose::Toss, TOSS_MS),
@@ -606,6 +614,23 @@ impl Art {
                     _ => 17,
                 }
             }
+            Pose::Bubbles => {
+                gaze = sky::glance(pose, t, gaze);
+                let pop = bump(t, 2.81, 0.21);
+                let follow = envelope(BUBBLES_MS);
+                angle = 2.35 * follow - 3.2 * pop;
+                swing = follow * 0.16 * (t * 4.5).sin() + 0.19 * pop;
+                dy = -0.013 * follow + 0.021 * pop - 0.007 * bump(t, 3.09, 0.25);
+                0
+            }
+            Pose::Constellation => {
+                gaze = sky::glance(pose, t, gaze);
+                let lift = smooth(t / 1.3) * smooth((5.1 - t) / 1.3);
+                angle = -2.45 * lift + 1.05 * bump(t, 3.52, 0.43);
+                dy = -0.016 * lift + 0.009 * bump(t, 3.94, 0.35);
+                swing = 0.19 * lift * (t * 3.9).sin();
+                0
+            }
             Pose::Blossom => {
                 gaze = blossom::glance(t, gaze);
                 let inhale = bump(t, 2.38, 0.35);
@@ -821,7 +846,11 @@ impl Art {
         }
         if let Some(puppet) = self.puppet.as_ref().filter(|_| seated) {
             let mut face = puppet.body.clone();
-            let blink = if pose == Pose::Blossom {
+            let blink = if pose == Pose::Bubbles {
+                bump(t, 2.78, 0.14).max(bump(t, 3.13, 0.11))
+            } else if pose == Pose::Constellation {
+                bump(t, 0.47, 0.11).max(bump(t, 3.97, 0.145))
+            } else if pose == Pose::Blossom {
                 bump(t, 1.42, 0.117).max(smooth((t - 2.55) / 0.103) * smooth((2.98 - t) / 0.18))
             } else if pose == Pose::Pet {
                 smooth(t / 0.102) * (1. - smooth((t - 0.54) / 0.23))
@@ -860,7 +889,11 @@ impl Art {
                 }
             }
             target.draw_pixmap(0, 0, face.as_ref(), &paint, local, None);
-            let flutter = if pose == Pose::Blossom {
+            let flutter = if pose == Pose::Bubbles {
+                0.16 + 0.84 * bump(t, 2.97, 0.63)
+            } else if pose == Pose::Constellation {
+                0.16 + 0.72 * bump(t, 3.49, 0.96)
+            } else if pose == Pose::Blossom {
                 0.18 + 0.82 * bump(t, 2.85, 0.57)
             } else if pose == Pose::Chase {
                 0.16 + 0.84 * envelope(CHASE_MS)
@@ -881,6 +914,9 @@ impl Art {
         }
         if pose == Pose::Blossom {
             blossom::draw(&mut buf, t)
+        }
+        if matches!(pose, Pose::Bubbles | Pose::Constellation) {
+            sky::draw(&mut buf, pose, t);
         }
         effects::draw(&mut buf, pose, ms, index, self.builtin);
         if index == 17 {
@@ -1041,6 +1077,8 @@ mod tests {
                 (Pose::Peek, PEEK_MS),
                 (Pose::Heart, HEART_MS),
                 (Pose::Toss, TOSS_MS),
+                (Pose::Bubbles, BUBBLES_MS),
+                (Pose::Constellation, CONSTELLATION_MS),
                 (Pose::Chase, CHASE_MS),
             ] {
                 let neutral = art.draw(Pose::Idle, 0);

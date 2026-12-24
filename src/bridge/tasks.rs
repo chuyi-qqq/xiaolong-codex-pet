@@ -3,6 +3,7 @@ use super::rollout;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct TaskRow {
     pub name: String,
+    pub elapsed_secs: Option<u64>,
     pub state: &'static str,
     pub tokens: Option<u64>,
 }

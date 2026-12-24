@@ -249,6 +249,7 @@ fn sample(line: &[u8]) -> Option<Sample> {
 
 const TAIL: u64 = 256 * 1024;
 
+#[derive(Clone)]
 pub(super) struct Activity {
     pub session: u64,
     pub turn: u64,
@@ -257,6 +258,24 @@ pub(super) struct Activity {
     pub mood: Mood,
     pub stamp: u64,
     pub reported: Option<Usage>,
+    pub started_at: Option<u64>,
+}
+impl Activity {
+    // Initial scans publish only the latest event. Preserve a real start when
+    // several usage snapshots have already followed it in the same tail.
+    fn follow(mut self, previous: Option<&Self>) -> Self {
+        if self.reported.is_some() {
+            self.started_at = previous
+                .filter(|p| p.turn == self.turn && p.session == self.session)
+                .and_then(|p| p.started_at)
+                .filter(|start| *start <= self.stamp);
+        }
+        self
+    }
+
+    pub(super) fn session_abort(&self) -> bool {
+        self.mood == Mood::Interrupted && self.root == fingerprint("")
+    }
 }
 
 #[derive(Deserialize)]
@@ -301,6 +320,7 @@ fn attribution(line: &[u8], session: &str) -> Option<Activity> {
         mood: Mood::Working,
         stamp: utc(record.timestamp)?,
         reported: Some(reported),
+        started_at: None,
     })
 }
 
@@ -365,13 +385,15 @@ fn activity(line: &[u8], session: &str) -> Option<Activity> {
     } else {
         p.completed_at
     };
+    let stamp = time.unwrap_or(utc(row.timestamp)?);
     Some(Activity {
         session: fingerprint(session),
         turn: fingerprint((session, turn)),
         root: fingerprint(root),
         child: root != turn,
         mood,
-        stamp: time.unwrap_or(utc(row.timestamp)?),
+        stamp,
+        started_at: (mood == Mood::Working).then_some(stamp),
         reported: None,
     })
 }
@@ -446,7 +468,7 @@ impl Tail {
                         s.activity(&event);
                     }
                     if baseline {
-                        latest_activity = Some(event);
+                        latest_activity = Some(event.follow(latest_activity.as_ref()));
                     } else if event.mood == Mood::Working || event.stamp >= started {
                         events.push(event);
                     }
@@ -742,6 +764,17 @@ mod tests {
         let text = serde_json::to_vec(&row).unwrap();
         let e = activity(&text, "main").unwrap();
         assert!(activity(&text, "another").is_none());
+        let first = activity(br#"{"timestamp":"2026-12-23T16:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}"#, "main").unwrap();
+        let follow = e.clone().follow(Some(&first));
+        assert!(follow.started_at.is_some_and(|s| s < e.stamp));
+        assert_eq!(e.clone().follow(Some(&follow)).started_at, first.started_at);
+        assert_eq!(
+            e.clone()
+                .follow(Some(&Activity { turn: 19, ..first }))
+                .started_at,
+            None
+        );
+        assert!(e.started_at.is_none());
         let mut child = row.clone();
         child["payload"]["turn_id"] = serde_json::json!("child");
         assert!(activity(&serde_json::to_vec(&child).unwrap(), "main").is_none());
