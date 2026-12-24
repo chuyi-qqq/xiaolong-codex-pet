@@ -72,6 +72,8 @@ pwsh -NoProfile -File .\构建.ps1
 
 The script checks formatting, compilation, Clippy and tests before building release binaries in `target/release/` or `CARGO_TARGET_DIR`. Pass `-Toolchain` to select a Rust directory containing `bin`. Temporary settings stay under `_drafts/`. Distribute the four EXEs with both user guides, licenses, artwork credits and third-party notices.
 
+Before publishing, [enable the local privacy checks](docs/release-privacy.md#english) for Git pushes, screenshots and Windows release packages.
+
 | Source | Purpose |
 | --- | --- |
 | `src/art/` | Layered artwork, eye movement, typing, wings and gestures |

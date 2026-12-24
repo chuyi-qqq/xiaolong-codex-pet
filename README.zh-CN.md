@@ -74,6 +74,8 @@ pwsh -NoProfile -File .\构建.ps1
 
 脚本依次执行格式、编译、Clippy、单元测试及 Release 构建。默认输出到 `target/release/`，也可指定 `CARGO_TARGET_DIR`。可选参数 `-Toolchain` 指向包含 `bin` 的 Rust 工具链目录。开发时的临时配置放在 `_drafts/`。完整分发请保留四个 EXE、中英文使用说明、两份许可、署名及第三方声明。
 
+发布前请先[启用本地隐私检查](docs/release-privacy.md#中文)，核对待推送的代码、参考图和 Windows 发布包。
+
 | 代码 | 职责 |
 | --- | --- |
 | `src/art/` | 原画分层、眼神、敲键、振翅和互动动作 |
