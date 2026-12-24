@@ -6,7 +6,7 @@
 
 **A tiny dragon for your Windows desktop**
 
-<img src="docs/media/xiaolong.gif" width="300" alt="XiaoLong follows a petal, flaps her wings and settles down to type">
+<img src="docs/media/xiaolong.gif" width="240" alt="XiaoLong waves, winks, swings her feet, types, celebrates and plays peekaboo">
 
 Windows x64　·　Rust　·　English / 简体中文　·　No extra sign-in
 
@@ -31,6 +31,8 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 
 | To | Try |
 | --- | --- |
+| Wave hello | While she is idle, sweep the pointer above her horns three times, alternating directions. Keep idle animations on and click-through off. Wait 12 seconds between greetings |
+| Navigate the menu | Right-click to open. Use arrow keys to move through the grid, Enter or Space to select, Backspace to go back and Esc to close |
 | Check usage | Click the badge, the lower half of the pet or the tray icon. Pin the card to keep it open |
 | Play | Tap her head or cheek, drag and release, or choose **Activities** |
 | Change the theme | **Appearance → Night mode** |

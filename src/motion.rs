@@ -1,6 +1,95 @@
 //! Short non-blocking transitions on the existing Win32 message loop.
 use super::*;
 
+// Short glances separated by holds, so the pupils do not orbit continuously.
+pub(super) fn resting_look(time: f32) -> [f32; 2] {
+    const TARGETS: [(f32, [f32; 2]); 10] = [
+        (0., [0., 0.]),
+        (1.3, [0.46, -0.11]),
+        (2.7, [0.55, -0.19]),
+        (4.52, [-0.49, 0.11]),
+        (5.28, [-0.67, 0.24]),
+        (6.93, [0., -0.13]),
+        (9.2, [0.29, 0.34]),
+        (11.05, [-0.45, -0.36]),
+        (13.31, [-0.31, -0.22]),
+        (14.92, [0., 0.]),
+    ];
+    let t = time.rem_euclid(16.4);
+    let mut aim = [0., 0.];
+    for (start, target) in TARGETS {
+        if t < start {
+            break;
+        }
+        let u = ((t - start) / 0.17).min(1.);
+        let w = u * u * (3. - 2. * u);
+        for i in 0..2 {
+            aim[i] += (target[i] - aim[i]) * w
+        }
+    }
+    aim
+}
+
+// Only side changes and timing stay in memory. No global input hook.
+#[derive(Default)]
+pub(super) struct Greeting {
+    side: i8,
+    passes: u8,
+    last: f32,
+    ready: f32,
+}
+impl Greeting {
+    pub fn observe(&mut self, t: f32, x: f32, y: f32, enabled: bool) -> bool {
+        if !enabled || t < self.ready || !(-0.42..=0.09).contains(&y) || x.abs() > 0.83 {
+            self.side = 0;
+            self.passes = 0;
+            return false;
+        }
+        if x.abs() < 0.16 {
+            return false;
+        }
+        let side = if x < 0. { -1 } else { 1 };
+        if self.side == side {
+            return false;
+        }
+        if self.side == 0 || !(0.065..0.62).contains(&(t - self.last)) {
+            self.passes = 0;
+        } else {
+            self.passes += 1;
+        }
+        self.side = side;
+        self.last = t;
+        if self.passes < 3 {
+            return false;
+        }
+        self.passes = 0;
+        self.ready = t + 12.;
+        true
+    }
+}
+#[test]
+fn wave_requires_deliberate_passes_and_cools_down() {
+    let mut g = Greeting::default();
+    for i in 0..20 {
+        let x = if i % 2 == 0 { -0.42 } else { 0.42 };
+        assert!(!g.observe(i as f32 * 0.16, x, 0.24, true));
+        assert!(!g.observe(i as f32 * 0.16, x, 0., false));
+    }
+    assert!(!g.observe(4., -0.32, 0., true));
+    assert!(!g.observe(4.3, 0.35, 0., true));
+    assert!(!g.observe(4.5, -0.31, 0., true));
+    assert!(g.observe(4.72, 0.38, 0., true));
+    for i in 0..40 {
+        assert!(!g.observe(
+            4.9 + i as f32 * 0.21,
+            if i % 2 == 0 { -0.27 } else { 0.27 },
+            0.,
+            true
+        ));
+    }
+    assert_eq!(resting_look(16.4), resting_look(0.));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Effect {
     Open,

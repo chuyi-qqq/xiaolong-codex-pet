@@ -3,6 +3,10 @@ use tiny_skia::*;
 
 #[path = "art/behavior.rs"]
 mod behavior;
+#[path = "art/blend.rs"]
+mod blend;
+pub use blend::Animator;
+use blend::{Frame, Landmarks};
 #[path = "art/blossom.rs"]
 mod blossom;
 #[path = "art/butterfly.rs"]
@@ -13,6 +17,8 @@ mod desk;
 mod effects;
 #[path = "art/eyes.rs"]
 mod eyes;
+#[path = "art/limbs.rs"]
+mod limbs;
 #[path = "art/rig.rs"]
 mod rig;
 #[path = "art/sky.rs"]
@@ -63,7 +69,7 @@ pub enum Pose {
     Constellation,
 }
 
-pub const WAVE_MS: u64 = 1900;
+pub const WAVE_MS: u64 = 2240;
 pub const HUG_MS: u64 = 2300;
 pub const STRETCH_MS: u64 = 2100;
 pub const NAP_MS: u64 = 3800;
@@ -117,6 +123,9 @@ pub fn demo(mut ms: u64) -> Option<(Pose, u64)> {
 
 struct Puppet {
     body: Pixmap,
+    legs: limbs::Legs,
+    wave: limbs::Wave,
+    cheer: limbs::Cheer,
     wings: wings::Wings,
     eyes: eyes::Eyes,
 }
@@ -127,7 +136,6 @@ pub struct Art {
     frames: Vec<Pixmap>,
     builtin: bool,
     locks: Vec<Option<(u32, Pixmap)>>,
-    boots: Vec<(u32, u32, Pixmap)>,
     yawn: Option<Pixmap>,
 }
 
@@ -275,20 +283,6 @@ fn forelock(index: usize, image: &mut Pixmap) -> Option<(u32, Pixmap)> {
     Some((x, part))
 }
 
-fn ankles(frame: &mut Pixmap, x: u32) -> Option<(u32, u32, Pixmap)> {
-    let n = frame.width();
-    let (x, y, w) = (n * x / 627, n * 545 / 627, n * 114 / 627);
-    let boots = frame.clone_rect(IntRect::from_xywh(x as i32, y as i32, w, n - y)?)?;
-    for row in frame
-        .data_mut()
-        .chunks_exact_mut((4 * n) as usize)
-        .skip(y as usize + 1)
-    {
-        row[(4 * x) as usize..(4 * (x + w)) as usize].fill(0);
-    }
-    Some((x, y, boots))
-}
-
 // Isolate the open mouth from the stretch illustration, so a sleepy yawn
 // does not make her arms jump from her lap to above her head.
 fn mouth(source: &Pixmap) -> Option<Pixmap> {
@@ -343,28 +337,31 @@ impl Art {
         }
         let desk = Some(desk::Desk::new(&frames[2], &frames[1], &frames[8]));
         let yawn = mouth(&frames[16]);
-        let boots = frames[..2]
-            .iter_mut()
-            .zip([320, 294])
-            .filter_map(|(p, x)| ankles(p, x))
-            .collect();
         let locks = frames
             .iter_mut()
             .enumerate()
             .map(|(i, f)| forelock(i, f))
             .collect();
         let mut body = frames[0].clone();
+        let legs = limbs::Legs::new(&mut body);
+        let wave = limbs::Wave::new(&frames);
         let eyes = eyes::Eyes::new(&body, &frames[1]);
         let wings = wings::Wings::new(&mut body);
         Self {
             desk,
-            puppet: Some(Puppet { body, eyes, wings }),
+            puppet: Some(Puppet {
+                body,
+                eyes,
+                wings,
+                legs,
+                wave,
+                cheer: limbs::Cheer::new(&frames[4]),
+            }),
             size,
             frames,
             builtin: true,
             yawn,
             locks,
-            boots,
         }
     }
 
@@ -377,7 +374,6 @@ impl Art {
             yawn: None,
             frames: (0..NAMES.len()).map(|i| vector(size, i)).collect(),
             locks: Vec::new(),
-            boots: Vec::new(),
         }
     }
 
@@ -420,7 +416,6 @@ impl Art {
             puppet: None,
             yawn: None,
             locks: Vec::new(),
-            boots: Vec::new(),
         })
     }
 
@@ -440,9 +435,20 @@ impl Art {
         pose: Pose,
         ms: u64,
         clock: f32,
-        mut gaze: [f32; 2],
+        gaze: [f32; 2],
         inertia: f32,
     ) -> Pixmap {
+        self.render(pose, ms, clock, gaze, [0.; 2], inertia).pixels
+    }
+    fn render(
+        &self,
+        pose: Pose,
+        ms: u64,
+        clock: f32,
+        mut gaze: [f32; 2],
+        lag: [f32; 2],
+        inertia: f32,
+    ) -> Frame {
         let n = self.size;
         let size = n as f32;
         let t = (ms % 120000) as f32 / 1000.;
@@ -517,7 +523,7 @@ impl Art {
             Pose::Sway => {
                 let e = envelope(SWAY_MS);
                 let phase = t * 5.05;
-                angle = e * (phase - 0.19).sin() * 3.8;
+                angle = e * (phase - 0.19).sin() * 1.6;
                 dy = -0.009 * e * phase.cos().abs();
                 swing = e * (phase - 0.92).sin() * 0.25;
                 if (850..1130).contains(&ms) || (1820..1970).contains(&ms) {
@@ -538,6 +544,14 @@ impl Art {
                     _ => 1,
                 }
             }
+            Pose::Peek if self.puppet.is_some() => {
+                let shy = smooth((t - 0.06) / 0.55) * smooth((2.23 - t) / 0.59);
+                angle = 3.6 * shy - 2.8 * bump(t, 1.34, 0.46);
+                dy = 0.012 * shy - 0.014 * bump(t, 1.26, 0.52);
+                gaze[0] = gaze[0] * (1. - shy) + shy * (-0.69 + 1.3 * bump(t, 1.36, 0.54));
+                swing = 0.13 * shy * (4.6 * t - 0.56).sin();
+                0
+            }
             Pose::Peek => {
                 let e = envelope(PEEK_MS);
                 angle = (5. * smooth(t / 0.73) - 3.2 * smooth((t - 1.15) / 0.51)) * e;
@@ -549,6 +563,14 @@ impl Art {
                     410..830 | 1590..1850 => 15,
                     _ => 12,
                 }
+            }
+            Pose::Wave if self.puppet.is_some() => {
+                let lift = smooth((t - 0.06) / 0.43) * smooth((2.21 - t) / 0.51);
+                let shoulder = (t * 5.8 - 0.8).sin();
+                angle = lift * (1.65 + 0.86 * shoulder);
+                dy = -0.008 * lift + 0.011 * bump(t, 0.17, 0.15);
+                swing = 0.16 * lift * (t * 5.8 - 1.4).sin();
+                0
             }
             Pose::Wave => {
                 let ease = envelope(WAVE_MS);
@@ -654,8 +676,8 @@ impl Art {
             }
             Pose::Idle => {
                 let tick = ms % 10350;
-                dy = (t * 1.95).sin() * 0.006;
-                swing = 0.095 * (t * 3.9).sin() + 0.041 * (t * 5.7).sin();
+                dy = (clock * 1.95).sin() * 0.003;
+                swing = 0.082 * (clock * 3.9).sin() + 0.031 * (clock * 5.7).sin();
                 if (1080..1230).contains(&tick)
                     || (3140..3270).contains(&tick)
                     || (3520..3650).contains(&tick)
@@ -700,22 +722,20 @@ impl Art {
                 3
             }
             Pose::Cheer => {
-                let hop = (ms % 1550) as f32 / 1000.;
-                if hop < 0.16 {
-                    1
-                } else if hop < 1.05 {
-                    let step = if hop < 0.70 {
-                        (hop - 0.16) / 0.54
-                    } else {
-                        (hop - 0.70) / 0.35
-                    };
-                    dy = -4. * step * (1. - step) * if hop < 0.70 { 0.066 } else { 0.032 };
-                    angle = (step * std::f32::consts::TAU).sin() * 3.0;
-                    4
-                } else if hop < 1.20 {
-                    1
-                } else {
+                let hop = t.rem_euclid(1.55);
+                // Load the shoulders, lift, cushion the landing and recover.
+                let air = bump(hop, 0.525, 0.349);
+                dy = 0.012 * bump(hop, 0.155, 0.125) - 0.038 * air + 0.013 * bump(hop, 0.94, 0.117)
+                    - 0.007 * bump(hop, 1.12, 0.14);
+                angle = 1.85 * air - 1.31 * bump(hop, 0.87, 0.26);
+                if self.puppet.is_some() {
                     0
+                } else {
+                    match hop {
+                        0.17..1.045 => 4,
+                        0.07..1.26 => 1,
+                        _ => 0,
+                    }
                 }
             }
             Pose::Sad => {
@@ -739,9 +759,10 @@ impl Art {
             }
             Pose::Pet => {
                 let response = bump(t, 0.27, 0.27) + 0.46 * bump(t, 0.78, 0.23);
-                angle = -4.8 * response;
-                dx = -0.014 * response;
-                dy = 0.011 * response;
+                angle = -2.65 * response;
+                dx = -0.009 * response;
+                dy = 0.006 * response;
+                gaze[1] = (gaze[1] + 1.1 * response - 0.5 * bump(t, 0.61, 0.25)).clamp(-1., 1.);
                 swing += 0.16 * (t * 14.).sin() * (-2.4 * t).exp();
                 if (65..810).contains(&ms) {
                     1
@@ -807,8 +828,12 @@ impl Art {
         };
         if pose == Pose::Type {
             if let Some(desk) = &self.desk {
-                desk.draw(&mut buf, transform, ms, clock, gaze);
-                return buf;
+                let at = desk.draw(&mut buf, transform, ms, clock, gaze);
+                return Frame {
+                    pixels: buf,
+                    index,
+                    at,
+                };
             }
         }
         let mut model =
@@ -834,19 +859,18 @@ impl Art {
             );
             target.draw_pixmap(0, 0, lock.as_ref(), &paint, local.pre_concat(hinge), None);
         }
-        if let Some((x, y, boots)) = self.boots.get(index) {
-            let phase = (t * 5.05 - 0.62).sin();
-            let bend = match pose {
-                Pose::Sway => -0.36 * envelope(SWAY_MS) * phase,
-                Pose::Idle => -0.105 * (t * 3.8).sin() * (0.72 + 0.28 * (t * 2.45).cos()),
-                _ => 0.,
-            };
-            let hinge = Transform::from_row(1., 0., bend.sin(), bend.cos(), *x as f32, *y as f32);
-            target.draw_pixmap(0, 0, boots.as_ref(), &paint, local.pre_concat(hinge), None);
-        }
         if let Some(puppet) = self.puppet.as_ref().filter(|_| seated) {
             let mut face = puppet.body.clone();
-            let blink = if pose == Pose::Bubbles {
+            puppet.legs.draw(&mut face, pose, t, clock);
+            let blink = if pose == Pose::Cheer {
+                smooth((t - 0.095) / 0.122) * smooth((1.28 - t) / 0.225)
+            } else if pose == Pose::Peek {
+                smooth((t - 0.17) / 0.18) * smooth((0.99 - t) / 0.21)
+            } else if pose == Pose::Wave {
+                bump(t, 0.19, 0.125)
+            } else if pose == Pose::Sway {
+                bump(t, 0.98, 0.18).max(bump(t, 1.89, 0.12))
+            } else if pose == Pose::Bubbles {
                 bump(t, 2.78, 0.14).max(bump(t, 3.13, 0.11))
             } else if pose == Pose::Constellation {
                 bump(t, 0.47, 0.11).max(bump(t, 3.97, 0.145))
@@ -868,7 +892,23 @@ impl Art {
                     .map(|center| smooth((0.152 - (at - center).abs()) / 0.102))
                     .fold(0.0f32, f32::max)
             };
-            puppet.eyes.apply(&mut face, gaze, blink, clock);
+            let wink = if pose == Pose::Peek {
+                smooth((t - 0.24) / 0.12) * smooth((1.48 - t) / 0.26)
+            } else if pose == Pose::Wave {
+                smooth((t - 0.67) / 0.1) * smooth((1.27 - t) / 0.21)
+            } else {
+                0.
+            };
+            puppet
+                .eyes
+                .apply(&mut face, gaze, [blink.max(wink), blink], clock);
+            if pose == Pose::Wave {
+                puppet.wave.draw(&mut face, t);
+            } else if pose == Pose::Peek {
+                puppet.wave.peek(&mut face, t);
+            } else if pose == Pose::Cheer {
+                puppet.cheer.draw(&mut face, t);
+            }
             if pose == Pose::Drowse && (1120..2010).contains(&ms) {
                 if let Some(yawn) = &self.yawn {
                     let open = smooth((t - 1.12) / 0.29) * smooth((2.01 - t) / 0.30);
@@ -898,7 +938,11 @@ impl Art {
             } else if pose == Pose::Chase {
                 0.16 + 0.84 * envelope(CHASE_MS)
             } else if pose == Pose::Pet {
-                0.95
+                0.16 + 0.79 * bump(t, 0.41, 0.41)
+            } else if pose == Pose::Wave {
+                0.16 + 0.55 * bump(t, 0.7, 0.57)
+            } else if pose == Pose::Cheer {
+                0.16 + 0.84 * bump(t, 0.43, 0.41)
             } else {
                 0.16 + 0.65 * bump(clock.rem_euclid(10.1), 3.1, 1.4)
             };
@@ -906,9 +950,12 @@ impl Art {
         } else {
             target.draw_pixmap(0, 0, self.frames[index].as_ref(), &paint, local, None);
         }
-        if let Some(model) = model {
-            rig::draw(&mut buf, &model, transform, pose, clock, gaze);
-        }
+        let at = if let Some(model) = model {
+            let neck = std::array::from_fn(|i| (gaze[i] + lag[i]).clamp(-1., 1.));
+            rig::draw(&mut buf, &model, transform, pose, clock, neck)
+        } else {
+            Landmarks::flat(index, transform, size)
+        };
         if pose == Pose::Chase {
             butterfly::draw(&mut buf, t, false);
         }
@@ -965,7 +1012,11 @@ impl Art {
                 px.fill(0)
             }
         }
-        buf
+        Frame {
+            pixels: buf,
+            index,
+            at,
+        }
     }
 }
 

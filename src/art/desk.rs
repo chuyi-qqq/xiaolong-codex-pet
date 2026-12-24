@@ -219,6 +219,7 @@ impl Arm {
 }
 
 pub(super) struct Desk {
+    legs: super::limbs::Legs,
     body: Pixmap,
     closed: Pixmap,
     wings: Wings,
@@ -228,7 +229,9 @@ impl Desk {
     pub(super) fn new(base: &Pixmap, closed: &Pixmap, other: &Pixmap) -> Self {
         let mut body = base.clone();
         let wings = Wings::desk(&mut body);
+        let legs = super::limbs::Legs::new(&mut body);
         Self {
+            legs,
             closed: closed.clone(),
             arms: [Arm::new(&body, other, false), Arm::new(&body, other, true)],
             body,
@@ -243,7 +246,7 @@ impl Desk {
         ms: u64,
         clock: f32,
         gaze: [f32; 2],
-    ) {
+    ) -> super::Landmarks {
         let t = (ms % PERIOD) as i32;
         let glance = smooth((t - 5400) as f32 / 345.) * (1. - smooth((t - 5910) as f32 / 386.));
         let check = smooth((t - 3030) as f32 / 170.) * (1. - smooth((t - 3290) as f32 / 240.));
@@ -261,12 +264,16 @@ impl Desk {
         })
         .fold(0f32, f32::max);
         let look = [
-            gaze[0] * (0.49 + 0.45 * glance) + 0.20 * (t as f32 * 0.006).sin() - 0.33 * check,
+            gaze[0] * (0.49 + 0.45 * glance)
+                + 0.20 * (t as f32 * (8. * std::f32::consts::TAU / PERIOD as f32)).sin()
+                - 0.33 * check,
             0.43 + 0.15 * gaze[1] - 1.37 * glance - 0.6 * check,
         ];
         let mut body = self.body.clone();
         self.arms[0].apply(&mut body, touch(t, LEFT));
         self.arms[1].apply(&mut body, touch(t, RIGHT));
+        self.legs
+            .draw(&mut body, Pose::Type, t as f32 * 0.001, clock);
         self.eyes(&mut body, look, blink, glance);
         self.wings
             .draw(out, tr, clock, 0.25 + 0.56 * glance + 0.19 * check);

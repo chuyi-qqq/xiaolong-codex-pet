@@ -41,6 +41,41 @@ struct Hit {
     w: f32,
     h: f32,
 }
+// Arrow keys follow the visual grid. Prefer a target in the same row
+// or column even if a diagonal neighbour is a little closer.
+fn neighbor(hits: &[Hit], current: u32, key: u16) -> Option<u32> {
+    let Some(start) = hits.iter().find(|v| v.id == current) else {
+        return hits
+            .iter()
+            .find(|h| !matches!(h.id, 98 | 100))
+            .map(|h| h.id);
+    };
+    let center = |h: &Hit| (h.x + h.w * 0.5, h.y + h.h * 0.5);
+    let (x, y) = center(start);
+    hits.iter()
+        .filter_map(|h| {
+            let (u, v) = center(h);
+            let (forward, across) = match key {
+                VK_LEFT => (x - u, y - v),
+                VK_RIGHT => (u - x, y - v),
+                VK_UP => (y - v, x - u),
+                _ => (v - y, x - u),
+            };
+            if forward < 1.
+                || (matches!(key, VK_LEFT | VK_RIGHT) && across.abs() > 0.46 * (start.h + h.h))
+            {
+                return None;
+            }
+            let gap = if matches!(key, VK_UP | VK_DOWN) {
+                (across.abs() - (start.w + h.w) * 0.5).max(0.)
+            } else {
+                across.abs()
+            };
+            Some((h.id, forward + gap * 3. + across.abs() * 0.17))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|a| a.0)
+}
 struct Sheet {
     px: Pixmap,
     scale: f32,
@@ -609,8 +644,8 @@ impl Sheet {
                 self.back(
                     tr("动作与陪伴", "Activities"),
                     tr(
-                        "自主活动不会打断正在进行的任务",
-                        "Idle play pauses during active tasks",
+                        "待机时，在龙角上方来回晃动鼠标",
+                        "Wave above her horns when idle",
                     ),
                 );
                 self.row(
@@ -1081,7 +1116,7 @@ impl Popup {
         }
         self.hits = skin.targets;
         if let Ok(surface) = Surface::rectangular(skin.px.width(), skin.px.height()) {
-            surface.upload(skin.px);
+            surface.upload(&skin.px);
             self.image = Some(surface);
             self.tick();
         }
@@ -1133,8 +1168,22 @@ impl Popup {
             }
             WM_KEYDOWN => match m.wParam as u16 {
                 VK_ESCAPE => 98,
-                VK_LEFT | VK_BACK => 100,
-                VK_UP | VK_DOWN | VK_TAB => {
+                VK_BACK => 100,
+                key @ (VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) => {
+                    if let Some(id) = neighbor(&self.hits, self.selected, key) {
+                        self.selected = id;
+                        self.draw(p);
+                        return None;
+                    } else if key == VK_LEFT && self.tab != 100 {
+                        100
+                    } else if key == VK_RIGHT && (101..=104).contains(&self.selected) {
+                        self.selected
+                    } else {
+                        return None;
+                    }
+                }
+                VK_TAB => {
+                    let reverse = unsafe { GetKeyState(VK_SHIFT.into()) < 0 };
                     let len = self.hits.len();
                     if len == 0 {
                         return None;
@@ -1143,8 +1192,8 @@ impl Popup {
                         .hits
                         .iter()
                         .position(|v| v.id == self.selected)
-                        .unwrap_or(if m.wParam as u16 == VK_UP { 0 } else { len - 1 });
-                    let next = if m.wParam as u16 == VK_UP {
+                        .unwrap_or(if reverse { 0 } else { len - 1 });
+                    let next = if reverse {
                         (at + len - 1) % len
                     } else {
                         (at + 1) % len
@@ -1172,8 +1221,12 @@ impl Popup {
                         motion::Effect::Into
                     })
                 }
+                self.selected = if action == 100 && m.message == WM_KEYDOWN && self.tab != 100 {
+                    self.tab
+                } else {
+                    0
+                };
                 self.tab = action;
-                self.selected = 0;
                 self.draw(p);
                 None
             }
@@ -1254,6 +1307,18 @@ mod tests {
         }
         assert_eq!(click(&mut popup, 54, &p), Some(54));
         assert!(!popup.active);
+    }
+    #[test]
+    fn direction_keys_follow_the_activity_grid() {
+        let mut sheet = Sheet::canvas(1.5, 0);
+        sheet.page(101, &Prefs::default(), true);
+        let nav = |id, key| neighbor(&sheet.targets, id, key);
+        assert_eq!(nav(56, VK_RIGHT), Some(57));
+        assert_eq!(nav(57, VK_DOWN), Some(42));
+        assert_eq!(nav(42, VK_UP), Some(57));
+        assert_eq!(nav(57, VK_LEFT), Some(56));
+        assert_eq!(nav(56, VK_LEFT), None);
+        assert_eq!(nav(43, VK_DOWN), None);
     }
     #[test]
     fn no_overlapping_menu_rows() {

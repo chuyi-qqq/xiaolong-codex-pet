@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.8.0    Windows x64
+XiaoLong · Moon Blossom    0.9.0    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -17,7 +17,12 @@ FIRST LAUNCH
 CONTROLS
   Click the badge, the lower half of the pet or the tray icon to see tasks and usage.
   Tap her head or cheek for a reaction. Drag to carry her, release to land.
-  Right-click for settings. Use the back arrow or Left to go back. Esc closes the menu.
+  While she is idle, sweep the pointer across the space just above her horns
+  three times, alternating directions. She waves back. Wait 12 seconds to repeat.
+  Keep Idle animations on and click-through off. Close any menus or cards first.
+  Right-click for settings. Use the arrow keys to move through the grid or
+  Tab and Shift+Tab to cycle. Enter or Space selects, Backspace goes back and
+  Esc closes the menu.
   Try Bubbles or Starlight under Activities. Watch her eyes follow a bubble or a
   moving star. You can also play the full sequence. Turn off Roam and fly to
   keep her nearby. Idle animations pause when an active task takes priority.

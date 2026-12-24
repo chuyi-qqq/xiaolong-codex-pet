@@ -16,6 +16,9 @@ struct Bones {
     pitch: (f32, f32),
     tilt: (f32, f32),
     breath: f32,
+    lean: f32,
+    shoulder: f32,
+    flick: f32,
     t: f32,
     strength: f32,
     desk: bool,
@@ -42,6 +45,11 @@ impl Bones {
         let mut px = x + head * ((a * cr - b * sr) * perspective + 356. - x);
         let mut py = y + head * ((a * sr + b * cr) * perspective + 263. - y) - torso * self.breath;
         let t = self.t;
+        let sleeve = (1. - smooth(((x - 371.).abs() - 54.) / 118.))
+            * smooth((y - 224.) / 69.)
+            * (1. - smooth((y - 310.) / 65.));
+        px += self.lean * torso;
+        py += self.shoulder * sleeve * ((x - 372.) / 84.).clamp(-1., 1.);
         let hair = smooth((y - 224.) / 245.) * (1. - smooth((x - 165.) / 130.));
         let lag = (y - 230.) * 0.005;
         px += self.strength * hair * (10. * (2.33 * t - lag).sin() + 6. * (1.24 * t - lag).sin());
@@ -56,7 +64,7 @@ impl Bones {
             tip
         };
         let wag_scale = if self.desk { 0.65 } else { self.strength };
-        let (s, c) = (wag * tip * wag_scale).sin_cos();
+        let (s, c) = ((wag + self.flick) * tip * wag_scale).sin_cos();
         px += (c - 1.) * (x - 499.) - s * (y - 448.);
         py += s * (x - 499.) + (c - 1.) * (y - 448.) + 5. * tip * (t * 3.1).sin() * self.strength;
         if self.desk {
@@ -147,18 +155,31 @@ pub(super) fn draw(
     pose: Pose,
     t: f32,
     look: [f32; 2],
-) {
+) -> super::Landmarks {
     let strength = match pose {
         Pose::Type => 0.79,
         Pose::Think | Pose::Wait => 0.46,
         _ => 1.,
     };
+    // A glance starts in the eyes. The torso follows, checks its motion,
+    // then relaxes. The tail flick trails the weight shift.
+    let beat = t.rem_euclid(16.4);
+    let pulse = |center, span| super::bump(beat, center, span);
+    let settle = pulse(3.86, 1.23) - 0.55 * pulse(5.16, 0.65) - 0.83 * pulse(11.35, 1.75);
+    let nod = pulse(7.57, 0.33) - 0.64 * pulse(7.97, 0.35) + 0.52 * pulse(8.37, 0.28);
+    let attention = if pose == Pose::Type { 0.31 } else { strength };
+    let air = (t * 1.96).sin();
     let bones = Bones {
+        lean: attention * (5.5 * settle + 2.7 * look[0]),
+        shoulder: attention * (5.6 * settle + 1.8 * (t * 2.3 - 0.64).sin()),
+        flick: attention
+            * (0.24 * pulse(4.51, 0.44) - 0.15 * pulse(4.97, 0.51) + 0.22 * pulse(11.95, 0.6)),
         yaw: (strength * (0.155 * look[0] + 0.042 * (t * 1.55).sin())).sin_cos(),
-        pitch: (strength * (0.101 * look[1] + 0.034 * (t * 2.56).sin())).sin_cos(),
-        tilt: (strength * (0.059 * look[0] + 0.043 * (1.71 * t).sin() + 0.018 * (3.75 * t).sin()))
+        pitch: (strength * (0.126 * look[1] + 0.019 * (t * 2.56).sin()) + 0.124 * nod * attention)
             .sin_cos(),
-        breath: (3.8 * (t * 2.47).sin() + 1.8 * (t * 1.26).sin()) * strength,
+        tilt: (strength * (0.076 * look[0] + 0.027 * (1.71 * t).sin() + 0.096 * settle)).sin_cos(),
+        breath: (4.2 * air + 0.78 * air * air + 1.4 * (t * 1.26).sin()) * strength
+            - 3.7 * nod * attention,
         t,
         strength,
         desk: pose == Pose::Type,
@@ -180,4 +201,14 @@ pub(super) fn draw(
         }
         top = bottom;
     }
+    let index = match pose {
+        Pose::Type => 2,
+        Pose::Think => 5,
+        Pose::Wait => 3,
+        _ => 0,
+    };
+    super::Landmarks::new(index, |x, y| {
+        let p = bones.vertex(x / 627., y / 627., n as f32, tr);
+        [p.x * 627. / n as f32, p.y * 627. / n as f32]
+    })
 }

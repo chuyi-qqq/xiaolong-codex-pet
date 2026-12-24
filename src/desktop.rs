@@ -171,8 +171,9 @@ pub(super) fn cadence(pose: Pose, eco: bool, dragging: bool) -> u32 {
         Pose::Idle | Pose::Chase | Pose::Blossom | Pose::Bubbles | Pose::Constellation => 40,
         Pose::Sad | Pose::Wait | Pose::Think => 54,
         Pose::Drag | Pose::Land | Pose::Cheer | Pose::Pet => 16,
-        Pose::Type => 32,
-        _ => 48,
+        Pose::Type => 30,
+        Pose::Nap => 48,
+        _ => 29,
     }
 }
 

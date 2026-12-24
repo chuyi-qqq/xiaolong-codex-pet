@@ -383,12 +383,18 @@ impl Surface {
             })
         }
     }
-    fn upload(&self, mut pic: tiny_skia::Pixmap) {
+    fn upload(&self, pic: &tiny_skia::Pixmap) {
         assert_eq!(pic.data().len(), (self.n * self.height * 4) as usize);
-        for pixel in pic.data_mut().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2)
+        // Keep the original RGBA frame available for interrupted motion.
+        let dib = unsafe { std::slice::from_raw_parts_mut(self.bits, pic.data().len()) };
+        for (dst, &[r, g, b, a]) in dib
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(pic.data().as_chunks::<4>().0)
+        {
+            *dst = [b, g, r, a];
         }
-        unsafe { std::ptr::copy_nonoverlapping(pic.data().as_ptr(), self.bits, pic.data().len()) }
     }
     fn display(&self, hwnd: HWND, pos: POINT) -> bool {
         self.display_alpha(hwnd, pos, 255)
@@ -446,7 +452,7 @@ fn icon() -> HICON {
             return null_mut();
         };
         let sprite = Art::fallback(32);
-        surface.upload(sprite.draw(Pose::Idle, 0));
+        surface.upload(&sprite.draw(Pose::Idle, 0));
         let mask = CreateBitmap(32, 32, 1, 1, [0u8; 128].as_ptr().cast());
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: 1,
@@ -574,6 +580,7 @@ struct Scene {
     idle_since: Instant,
     clock: Instant,
     gaze: [f32; 2],
+    greeting: motion::Greeting,
     touches: usize,
     petted: Instant,
     popup: Popup,
@@ -594,6 +601,7 @@ struct Scene {
     last_draw: Instant,
     last_card: Instant,
     last_pose: Pose,
+    actor: art::Animator,
     last_demo: Option<Pose>,
     icon: HICON,
     in_tray: bool,
@@ -807,6 +815,7 @@ impl Scene {
                 if let Ok(s) = Surface::new(n) {
                     let diff = self.surface.n - n as i32;
                     self.art = art;
+                    self.actor = art::Animator::default();
                     self.surface = s;
                     self.move_to(self.pos.x + diff / 2, self.pos.y + diff);
                     self.draw(self.last_pose, 0);
@@ -832,13 +841,29 @@ impl Scene {
         } else {
             0.
         };
+        let idle = matches!(self.mood, Mood::Idle | Mood::Done)
+            && self.prefs.lively
+            && !self.prefs.locked
+            && self.anim.is_none()
+            && self.drag.is_none()
+            && self.demo.is_none()
+            && self.card.is_none()
+            && self.bubble.is_none()
+            && !self.popup.is_open()
+            && !matches!(
+                pose,
+                Pose::Fly | Pose::Hop | Pose::Nap | Pose::Wave | Pose::Cheer
+            );
+        if self.greeting.observe(t, x, y + 0.36, idle) {
+            self.anim = Some((Pose::Wave, Instant::now(), art::WAVE_MS));
+            self.petted = Instant::now();
+        }
+        let rest = motion::resting_look(t);
         let aim = [
-            (1. - weight) * (0.43 * (t * 0.88).sin() + 0.26 * (t * 1.37).sin())
-                + weight * (x * 2.8).clamp(-1., 1.),
-            (1. - weight) * (0.32 * (t * 1.2).sin() + 0.26 * (t * 2.44).sin())
-                + weight * (y * 2.8).clamp(-1., 1.),
+            (1. - weight) * rest[0] + weight * (x * 2.8).clamp(-1., 1.),
+            (1. - weight) * rest[1] + weight * (y * 2.8).clamp(-1., 1.),
         ];
-        let fade = 1. - (-self.last_draw.elapsed().as_secs_f32() * 8.).exp();
+        let fade = 1. - (-self.last_draw.elapsed().as_secs_f32() * 17.).exp();
         for (current, to) in self.gaze.iter_mut().zip(aim) {
             *current += (to - *current) * fade
         }
@@ -846,7 +871,7 @@ impl Scene {
             .swing
             .angle(self.drag.as_ref().is_some_and(|d| d.moved));
         self.surface
-            .upload(self.art.draw_motion(pose, ms, t, self.gaze, tilt));
+            .upload(self.actor.draw(&self.art, pose, ms, t, self.gaze, tilt));
         let r = self.rect();
         let near = !self.prefs.locked
             && mouse.x >= r.left - 10
@@ -934,7 +959,12 @@ impl Scene {
             }
             if matches!(
                 mood,
-                Mood::Approval | Mood::Done | Mood::Error | Mood::Interrupted
+                Mood::Approval
+                    | Mood::Done
+                    | Mood::Error
+                    | Mood::Interrupted
+                    | Mood::Working
+                    | Mood::Thinking
             ) {
                 self.anim = None;
                 self.demo = None;
@@ -944,6 +974,12 @@ impl Scene {
         let mut pose = state(self.mood).0;
         if self.mood == Mood::Done && elapsed >= 1550 {
             pose = Pose::Idle
+        }
+        if self
+            .anim
+            .is_some_and(|(_, at, span)| at.elapsed().as_millis() >= span as u128)
+        {
+            self.anim = None;
         }
         let busy = self.demo.is_some() || self.anim.is_some() || self.drag.is_some();
         let pause = self.popup.is_open() || self.card.is_some() || self.bubble.is_some();
@@ -956,13 +992,8 @@ impl Scene {
             }
         }
         if let Some((p, start, len)) = self.anim {
-            let t = start.elapsed().as_millis() as u64;
-            if t >= len {
-                self.anim = None
-            } else {
-                pose = p;
-                elapsed = t
-            }
+            pose = p;
+            elapsed = (start.elapsed().as_millis() as u64).min(len);
         }
         if let Some(start) = self.demo {
             if let Some((p, t)) = art::demo(start.elapsed().as_millis() as u64) {
@@ -1010,12 +1041,16 @@ impl Scene {
                 elapsed = press.started.elapsed().as_millis() as u64
             }
         }
-        let wait = match pose {
-            Pose::Idle => 31,
-            Pose::Drag | Pose::Pet | Pose::Land | Pose::Cheer => 12,
-            Pose::Type => 25,
-            Pose::Sad | Pose::Wait | Pose::Think => 42,
-            _ => 30,
+        let wait = if self.actor.transitioning() {
+            10
+        } else {
+            match pose {
+                Pose::Idle => 31,
+                Pose::Drag | Pose::Pet | Pose::Land | Pose::Cheer => 12,
+                Pose::Type => 25,
+                Pose::Sad | Pose::Wait | Pose::Think => 42,
+                _ => 24,
+            }
         };
         if self.last_pose != pose || self.last_draw.elapsed().as_millis() >= wait {
             if self.drag.is_none() && !self.popup.is_open() && self.card.is_none() {
@@ -1064,7 +1099,15 @@ impl Scene {
             SetTimer(
                 self.hwnd,
                 1,
-                desktop::cadence(pose, self.prefs.eco, self.drag.is_some()),
+                if self.actor.transitioning() {
+                    if self.prefs.eco {
+                        40
+                    } else {
+                        16
+                    }
+                } else {
+                    desktop::cadence(pose, self.prefs.eco, self.drag.is_some())
+                },
                 None,
             );
         }
@@ -1106,6 +1149,7 @@ impl Scene {
                     && self.demo.is_none()
                     && self.card.is_none()
                     && !self.popup.is_open()
+                    && c.y >= self.placed.y + self.surface.n / 10
                     && c.y < self.placed.y + self.surface.n / 3
                 {
                     self.petted = Instant::now();
@@ -1688,6 +1732,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
                 idle_since: now,
                 clock: now,
                 gaze: [0.; 2],
+                greeting: motion::Greeting::default(),
                 touches: 0,
                 petted: now,
                 popup: Popup::new(hwnd),
@@ -1697,6 +1742,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
                 last_draw: now,
                 last_card: now,
                 last_pose: Pose::Idle,
+                actor: art::Animator::default(),
                 card: None,
                 bubble: None,
                 drag: None,
@@ -1764,9 +1810,11 @@ fn check_render(root: PathBuf) -> Result<(), String> {
         bottom: pt.y + 208,
     };
     let mut frames = 0;
-    for i in (0..art::DEMO.iter().map(|(_, ms)| *ms).sum::<u64>()).step_by(100) {
+    let mut actor = art::Animator::default();
+    for i in (0..art::DEMO.iter().map(|(_, ms)| *ms).sum::<u64>()).step_by(40) {
         if let Some((pose, t)) = art::demo(i) {
-            let image = source.draw(pose, t);
+            let now = i as f32 * 0.001;
+            let image = actor.draw(&source, pose, t, now, motion::resting_look(now), 0.);
             if image.pixel(0, 0).unwrap().alpha() != 0
                 || image.pixel(104, 104).unwrap().alpha() < 100
             {

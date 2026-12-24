@@ -18,6 +18,7 @@ const LASHES: [[[f32; 10]; 2]; 2] = [
 ];
 
 struct Point {
+    eye: usize,
     index: usize,
     x: f32,
     y: f32,
@@ -96,6 +97,7 @@ impl Eyes {
                         * smooth((v - top - 4.) / 10.)
                         * smooth((bottom - v) / 9.);
                     points.push(Point {
+                        eye,
                         index: ((y + above) * n + x + left) as usize * 4,
                         x: x as f32,
                         y: y as f32,
@@ -118,16 +120,16 @@ impl Eyes {
         }
     }
 
-    pub(super) fn apply(&self, face: &mut Pixmap, look: [f32; 2], blink: f32, time: f32) {
-        let t = blink.clamp(0., 1.);
+    pub(super) fn apply(&self, face: &mut Pixmap, look: [f32; 2], blink: [f32; 2], time: f32) {
         let s = self.scale;
         let radius = look[0].hypot(look[1]).max(1.);
         let dx = look[0] * 5.3 / radius;
         let dy = look[1] * 3.5 / radius;
-        let raise = t * (0.35 + t * 0.65);
         let shimmer = (time * 2.4).sin();
         let data = face.data_mut();
         for p in &self.points {
+            let t = blink[p.eye].clamp(0., 1.);
+            let raise = t * (0.35 + t * 0.65);
             if t == 0. && p.pupil == 0. {
                 continue;
             }
@@ -183,7 +185,7 @@ fn blinking_preserves_silhouette_and_hides_gaze() {
     let eyes = Eyes::new(base, &frames[1]);
     let render = |look, t, time| {
         let mut face = base.clone();
-        eyes.apply(&mut face, look, t, time);
+        eyes.apply(&mut face, look, [t, t], time);
         for (i, (a, b)) in base.pixels().iter().zip(face.pixels()).enumerate() {
             assert_eq!(a.alpha(), b.alpha());
             if !(87..147).contains(&(i % 192)) || !(45..80).contains(&(i / 192)) {

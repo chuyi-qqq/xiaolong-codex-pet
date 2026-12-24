@@ -84,11 +84,13 @@ fn render_2d_gallery() {
     } else {
         540
     };
+    let mut actor = Animator::default();
     for i in 0..frames {
         let at = if root.is_some() { i } else { i * 19 };
         let f = at as f32 / 30.;
         let (pose, t, swing) = scene(at);
-        let image = art.draw_motion(
+        let image = actor.draw(
+            &art,
             pose,
             t,
             f,
@@ -125,6 +127,84 @@ fn render_2d_gallery() {
             image
                 .save_png(root.join(format!("work{i:04}.png")))
                 .unwrap();
+        }
+    }
+}
+
+#[test]
+fn interrupted_pose_begins_on_the_visible_frame_and_settles() {
+    let art = Art::new(172);
+    let mut actor = Animator::default();
+    let mut t = 0.01;
+    let mut last = actor.draw(&art, Pose::Idle, 0, t, [0.; 2], 0.).clone();
+    for pose in [
+        Pose::Type,
+        Pose::Wait,
+        Pose::Wave,
+        Pose::Drag,
+        Pose::Land,
+        Pose::Think,
+    ] {
+        t += 0.025;
+        let start = actor.draw(&art, pose, 0, t, [0.; 2], 0.);
+        assert!(last.data() == start.data());
+        assert!(actor.transitioning());
+        for ms in [25, 50, 75] {
+            t += 0.025;
+            last = actor.draw(&art, pose, ms, t, [0.; 2], 0.).clone();
+            assert!(last
+                .pixels()
+                .iter()
+                .all(|p| p.red() <= p.alpha() && p.blue() <= p.alpha() && p.green() <= p.alpha()));
+            assert_eq!(last.pixel(0, 0).unwrap().alpha(), 0);
+        }
+    }
+    t += 0.22;
+    let end = actor.draw(&art, Pose::Think, 295, t, [0.; 2], 0.);
+    assert!(end.data() == art.draw_live(Pose::Think, 295, t, [0.; 2]).data());
+    assert!(!actor.transitioning());
+    let smaller = Art::fallback(96);
+    assert_eq!(
+        actor
+            .draw(&smaller, Pose::Idle, 0, t + 0.01, [0.; 2], 0.)
+            .width(),
+        96
+    );
+    assert!(!actor.transitioning());
+}
+
+#[test]
+fn pose_changes_do_not_replay_after_a_pause() {
+    let art = Art::new(128);
+    let mut a = Animator::default();
+    a.draw(&art, Pose::Idle, 0, 0., [0.; 2], 0.);
+    a.draw(&art, Pose::Wave, 650, 0.05, [0.2, -0.2], 0.);
+    let f = a.draw(&art, Pose::Wait, 100, 4., [0.; 2], 0.);
+    assert!(f.data() == art.draw_live(Pose::Wait, 100, 4., [0.; 2]).data());
+    assert!(!a.transitioning());
+}
+
+#[test]
+fn seated_gestures_keep_the_same_anchor_and_atlas_cell() {
+    let art = Art::new(160);
+    for (pose, length) in [
+        (Pose::Wave, WAVE_MS),
+        (Pose::Peek, PEEK_MS),
+        (Pose::Cheer, 1550),
+        (Pose::Sway, SWAY_MS),
+    ] {
+        for ms in (0..length).step_by(37) {
+            let frame = art.render(pose, ms, ms as f32 * 0.001, [0.; 2], [0.; 2], 0.);
+            assert_eq!(frame.index, 0, "{pose:?} at {ms}");
+            let image = frame.pixels;
+            for i in 0..160 {
+                for (x, y) in [(i, 0), (i, 159), (0, i), (159, i)] {
+                    assert!(
+                        image.pixel(x, y).unwrap().alpha() < 16,
+                        "{pose:?} at {ms} clipped"
+                    );
+                }
+            }
         }
     }
 }

@@ -69,7 +69,7 @@ impl Routine {
             count += 1;
         }
         (self.pose, self.span) = if self.recent[0] == Pose::Idle && self.start == 650 {
-            (Pose::Blossom, BLOSSOM_MS)
+            (Pose::Wave, WAVE_MS)
         } else {
             pool[self.between(0, count as u64 - 1) as usize]
         };
