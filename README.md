@@ -40,6 +40,7 @@ Right-click XiaoLong and pick **System**, **简体中文** or **English** at the
 | Change the theme | **Appearance → Night mode** |
 | Share your screen | Right-click → **Privacy** to hide names, quota and token counts. Click again to restore your previous choices |
 | Launch with Codex | **Codex → Launch with Codex** adds a per-user watcher after confirmation |
+| Quit with Codex | **Codex → Quit with Codex** is on by default for the watcher and **start-together.exe**. A pet opened on its own stays open |
 | Open both once | Run **start-together.exe** with the Microsoft Store version of Codex |
 | Choose install and data folders | Run **pet-setup.exe**. Windows registration and hooks are optional |
 | Play a game | **Desktop → Full screen** cycles through fade, hide and unchanged. Fade lets clicks through and reuses a still frame. For windowed games, toggle **Game mode** for this run. Right-click the tray to change it |
@@ -49,7 +50,7 @@ Borderless full screen on the same monitor activates fade by default. XiaoLong s
 
 ## What the numbers mean
 
-- XiaoLong runs on its own. By default it reads the tails and new events of up to four recent local Codex session files. Turn this off under **Codex**. The pet makes no model calls or online quota requests.
+- XiaoLong runs on its own. By default it reads the tails and new events of up to 12 recent local Codex session files. At startup, on refresh and about once a minute, it checks the last 31 date folders for recently updated sessions, including resumed chats. Turn this off under **Codex**. The pet makes no model calls or online quota requests.
 - Privacy mode keeps the task status visible if enabled. It stops title lookup and hides usage on the menu, badge, detail card and tray. Local usage tracking continues unless you turn it off under **Codex**.
 - Elapsed time includes waiting for approval. A missing start event leaves the clock blank or marked **—**.
 - For active and recently finished tasks, XiaoLong can match titles from the last 128 KiB of local `session_index.jsonl`. Names are on by default and may contain private information. Missing or filtered titles fall back to task numbers. The badge lists up to four active tasks, with approvals first, and counts the rest. Up to two recent results can remain for 12 seconds. When everything stops, the last result can stay for up to 30 minutes. The name identifies the conversation. Commands stay private.

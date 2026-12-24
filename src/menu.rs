@@ -859,32 +859,42 @@ impl Sheet {
                 );
                 self.row(
                     9,
-                    98.,
+                    90.,
                     tr("随 Codex 启动", "Launch with Codex"),
                     Some(watch),
                 );
                 self.row(
+                    73,
+                    128.,
+                    tr("随 Codex 退出", "Quit with Codex"),
+                    Some(p.quit_with_codex),
+                );
+                self.row(
                     26,
-                    136.,
+                    166.,
                     tr("读取近期任务与用量", "Read recent tasks and usage"),
                     Some(p.local),
                 );
-                self.line(&[[39., 161.], [297., 161.]], 0xe6def4, 1.);
-                self.txt(tr("头顶显示", "Overhead badge"), 43., 174., 13., true, FADE);
+                self.line(&[[39., 186.], [297., 186.]], 0xe6def4, 1.);
                 self.row(
                     27,
-                    205.,
-                    tr("剩余额度", "Remaining quota"),
+                    206.,
+                    tr("头顶显示剩余额度", "Show quota above pet"),
                     Some(p.show_quota),
                 );
-                self.row(28, 243., tr("任务状态", "Task status"), Some(p.show_task));
+                self.row(
+                    28,
+                    244.,
+                    tr("头顶显示任务状态", "Show status above pet"),
+                    Some(p.show_task),
+                );
                 self.row(
                     53,
-                    281.,
+                    282.,
                     tr("显示任务会话名", "Show session names"),
                     Some(p.show_names),
                 );
-                self.line(&[[39., 301.], [297., 301.]], 0xe6def4, 1.);
+                self.line(&[[39., 302.], [297., 302.]], 0xe6def4, 1.);
                 self.row(
                     1,
                     322.,
@@ -1244,7 +1254,7 @@ impl Popup {
                 self.draw(p);
                 None
             }
-            4 | 6 | 25..=29 | 50..=53 | 55 | 58..=63 | 70..=72 => Some(action),
+            4 | 6 | 25..=29 | 50..=53 | 55 | 58..=63 | 70..=73 => Some(action),
             _ => {
                 self.hide();
                 Some(action)
@@ -1312,6 +1322,10 @@ mod tests {
             }
             assert_eq!(click(&mut popup, 100, &p), None);
             assert_eq!(click(&mut popup, 103, &p), None);
+            assert_eq!(click(&mut popup, 73, &p), Some(73));
+            p.quit_with_codex = !p.quit_with_codex;
+            popup.redraw(&p);
+            assert!(popup.active);
             assert_eq!(click(&mut popup, 27, &p), Some(27));
             p.show_quota = !p.show_quota;
             popup.redraw(&p);

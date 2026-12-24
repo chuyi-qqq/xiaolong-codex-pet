@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.11.0    Windows x64
+XiaoLong · Moon Blossom    0.12.0    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -61,6 +61,10 @@ LAUNCH WITH CODEX
   start XiaoLong manually. Turn the option off in the same menu to remove the entry.
   For a single launch, start-together.exe requires no sign-in entry. Neither option
   requires hooks.
+  Quit with Codex is on by default for these two launch methods. Toggle it under Codex.
+  About three seconds after the desktop process exits, XiaoLong checks for a restart
+  before quitting. Minimizing Codex or leaving it running in the background has no effect.
+  A pet opened independently stays open. The sign-in watcher still waits for the next launch.
 
 TASKS AND PRIVACY
   One task shows its state and name. With multiple tasks, up to four rows are
@@ -91,8 +95,12 @@ USAGE
   Under Codex, choose whether the overhead badge shows task status, remaining quota
   or both. Missing quota windows are hidden. Valid local snapshots are at most
   30 minutes old and may lag behind your account.
-  By default XiaoLong reads tails and new events from up to four recent session logs
-  from today and yesterday. Turn off Read recent tasks and usage to stop this.
+  XiaoLong checks the last 31 date folders at startup, on refresh and about once
+  a minute. It checks the last eight days about every eight seconds, with up to
+  512 entries per folder. It reads tails and new events from up to 12 recent logs.
+  To discover a session older than yesterday, the log needs a write in the last
+  15 minutes. Tasks drop out of the active list after 15 minutes without a signal.
+  Turn off Read recent tasks and usage to stop local tracking.
   The pet does not store or forward conversation bodies, log in or query online limits.
   This week counts observed token changes from local Monday midnight. Restarting,
   disabling local reading or missing events can undercount. Quota resets separately.

@@ -104,6 +104,7 @@ struct Prefs {
     edge: bool,
     lively: bool,
     local: bool,
+    quit_with_codex: bool,
     show_quota: bool,
     show_task: bool,
     show_names: bool,
@@ -136,6 +137,7 @@ impl Default for Prefs {
             edge: true,
             lively: true,
             local: true,
+            quit_with_codex: true,
             show_quota: true,
             show_task: true,
             show_names: true,
@@ -1331,6 +1333,10 @@ impl Scene {
                 }
             }
             9 => ask_watch(),
+            73 => {
+                self.prefs.quit_with_codex = !self.prefs.quit_with_codex;
+                self.persist();
+            }
             10..=14 => {
                 self.prefs.scale = SIZES[id as usize - 10];
                 self.reload()
@@ -1591,7 +1597,7 @@ impl Scene {
         self.badge.set_passthrough(pass);
         self.panel.set_passthrough(pass);
     }
-    fn pump(&mut self) -> Result<(), String> {
+    fn pump(&mut self, mut companion: launch::Companion) -> Result<(), String> {
         unsafe {
             self.in_tray = tray(self.hwnd, self.icon, NIM_ADD);
             self.prefs.locked &= self.in_tray;
@@ -1703,6 +1709,9 @@ impl Scene {
                 if msg.hwnd == self.hwnd {
                     match m {
                         WM_TIMER => {
+                            if companion.should_exit(self.prefs.quit_with_codex) {
+                                break;
+                            }
                             self.frame();
                             continue;
                         }
@@ -1771,7 +1780,7 @@ impl Scene {
     }
 }
 
-fn show(root: PathBuf, demo: bool) -> Result<(), String> {
+fn show(root: PathBuf, demo: bool, linked: bool) -> Result<(), String> {
     unsafe {
         let mut prefs = load_prefs(&root)?;
         prefs.language.apply();
@@ -1839,7 +1848,7 @@ fn show(root: PathBuf, demo: bool) -> Result<(), String> {
                 skin_age: 0,
                 pending: None,
             };
-            state.pump()
+            state.pump(launch::Companion::new(linked))
         };
         KillTimer(hwnd, 1);
         tray(hwnd, hicon, NIM_DELETE);
@@ -2000,6 +2009,7 @@ fn start() -> Result<(), String> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    let mut linked = arg == "--followed";
     match arg.to_str().unwrap_or_default() {
         "--watch" => return launch::watch(),
         "--stop-watch" => {
@@ -2013,11 +2023,10 @@ fn start() -> Result<(), String> {
             }
             return Ok(());
         }
-        "--together" => {
-            if let Err(e) = launch::activate_codex() {
-                report(e)
-            }
-        }
+        "--together" => match launch::activate_codex() {
+            Ok(()) => linked = true,
+            Err(e) => report(e),
+        },
         "" | "--followed" | "--demo" => {}
         _ => return Err(tr("未知启动参数", "Unknown startup option.").into()),
     }
@@ -2041,7 +2050,7 @@ fn start() -> Result<(), String> {
             CloseHandle(guard);
             return Ok(());
         }
-        let result = show(dir()?, demo);
+        let result = show(dir()?, demo, linked);
         CloseHandle(guard);
         result
     }
@@ -2110,15 +2119,16 @@ mod tests {
         let prefs: Prefs =
             serde_json::from_str(r#"{"scale":168,"local":false,"pos":[-200,150]}"#).unwrap();
         assert!(prefs.roam && prefs.show_quota && prefs.show_task);
-        assert!(!prefs.local && !prefs.private);
+        assert!(!prefs.local && !prefs.private && prefs.quit_with_codex);
         assert!(prefs.titles_enabled());
         let private = Prefs {
+            quit_with_codex: false,
             private: true,
             ..Prefs::default()
         };
         assert!(!private.titles_enabled());
         let saved: Prefs = serde_json::from_slice(&serde_json::to_vec(&private).unwrap()).unwrap();
-        assert!(saved.private && saved.show_names && saved.show_quota);
+        assert!(saved.private && saved.show_names && saved.show_quota && !saved.quit_with_codex);
         assert_eq!(prefs.language, Language::System);
         for lang in [Language::En, Language::Zh, Language::System] {
             let p = Prefs {

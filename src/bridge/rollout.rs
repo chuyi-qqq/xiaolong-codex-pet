@@ -120,13 +120,17 @@ fn monday_local(today: SYSTEMTIME) -> Option<SYSTEMTIME> {
         ..Default::default()
     };
     let days = (u64::from(today.wDayOfWeek) + 6) % 7;
-    let time = ticks(&midnight)?.checked_sub(days * 86400 * 10_000_000)?;
+    days_before(&midnight, days)
+}
+
+fn days_before(date: &SYSTEMTIME, days: u64) -> Option<SYSTEMTIME> {
+    let time = ticks(date)?.checked_sub(days * 86400 * 10_000_000)?;
     let ft = FILETIME {
         dwLowDateTime: time as u32,
         dwHighDateTime: (time >> 32) as u32,
     };
-    let mut monday = SYSTEMTIME::default();
-    (unsafe { FileTimeToSystemTime(&ft, &mut monday) } != 0).then_some(monday)
+    let mut day = SYSTEMTIME::default();
+    (unsafe { FileTimeToSystemTime(&ft, &mut day) } != 0).then_some(day)
 }
 
 fn week_start() -> Option<u64> {
@@ -489,24 +493,18 @@ fn dated(root: &Path, day: &SYSTEMTIME) -> PathBuf {
     ))
 }
 
-fn recent(root: &Path, open: &[(PathBuf, Tail)]) -> Vec<PathBuf> {
-    let mut today = SYSTEMTIME::default();
-    unsafe {
-        GetLocalTime(&mut today);
-    }
-    let mut days = vec![dated(root, &today)];
-    if let Some(t) = ticks(&today).and_then(|t| t.checked_sub(86400 * 10_000_000)) {
-        let ft = FILETIME {
-            dwLowDateTime: t as u32,
-            dwHighDateTime: (t >> 32) as u32,
-        };
-        let mut yesterday = SYSTEMTIME::default();
-        if unsafe { FileTimeToSystemTime(&ft, &mut yesterday) } != 0 {
-            days.push(dated(root, &yesterday));
-        }
-    }
+// Rollouts stay in the directory of their creation date even after a resume.
+const QUICK_DAYS: u64 = 8;
+const DISCOVERY_DAYS: u64 = 31;
+const MAX_TAILS: usize = 12;
+fn recent(root: &Path, open: &[(PathBuf, Tail)], today: &SYSTEMTIME, days: u64) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    for dir in days {
+    let now = SystemTime::now();
+    for age in 0..days {
+        let Some(day) = days_before(today, age) else {
+            continue;
+        };
+        let dir = dated(root, &day);
         if !direct(&dir) {
             continue;
         }
@@ -535,12 +533,14 @@ fn recent(root: &Path, open: &[(PathBuf, Tail)]) -> Vec<PathBuf> {
                 continue;
             };
             if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                candidates.push((meta.modified().unwrap_or(UNIX_EPOCH), entry.path()));
+                let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+                if age < 2 || now.duration_since(modified).unwrap_or_default().as_secs() < 900 {
+                    candidates.push((modified, entry.path()));
+                }
             }
         }
     }
-    // A long-lived session can keep writing to its original day's file.
-    // Keep it eligible without searching additional historical directories.
+    // Keep following open files between wider discovery passes.
     for (path, tail) in open {
         if path.starts_with(root) && !candidates.iter().any(|(_, p)| p == path) {
             if let Ok(time) = tail.file.metadata().and_then(|m| m.modified()) {
@@ -551,7 +551,16 @@ fn recent(root: &Path, open: &[(PathBuf, Tail)]) -> Vec<PathBuf> {
         }
     }
     candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
-    candidates.into_iter().take(4).map(|(_, p)| p).collect()
+    // Keep the previous four-file fallback for quota. Read extra tails only for recent writes.
+    candidates
+        .into_iter()
+        .take(MAX_TAILS)
+        .enumerate()
+        .take_while(|(i, (modified, _))| {
+            *i < 4 || now.duration_since(*modified).unwrap_or_default().as_secs() < 900
+        })
+        .map(|(_, (_, path))| path)
+        .collect()
 }
 
 fn local_home() -> Option<PathBuf> {
@@ -631,6 +640,7 @@ fn index_names_are_latest_scoped_and_sanitized() {
 pub(super) struct Tracker {
     paths: Vec<(PathBuf, Tail)>,
     scanned: Option<Instant>,
+    wide_scan: Option<Instant>,
     started: u64,
     ledger: Ledger,
 }
@@ -640,6 +650,7 @@ impl Tracker {
         Self {
             paths: Vec::new(),
             scanned: None,
+            wide_scan: None,
             ledger: Ledger::default(),
             started: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -661,8 +672,16 @@ impl Tracker {
             .scanned
             .is_none_or(|t| t.elapsed().as_secs() >= if refresh { 1 } else { 8 })
         {
+            let mut today = SYSTEMTIME::default();
+            unsafe { GetLocalTime(&mut today) };
+            let days = if refresh || self.wide_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
+                self.wide_scan = Some(Instant::now());
+                DISCOVERY_DAYS
+            } else {
+                QUICK_DAYS
+            };
             let paths = local_home()
-                .map(|b| recent(&b.join("sessions"), &self.paths))
+                .map(|b| recent(&b.join("sessions"), &self.paths, &today, days))
                 .unwrap_or_default();
             self.paths = paths
                 .into_iter()
@@ -698,6 +717,83 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_resumed_chats_survive_restart_and_finish_independently() {
+        use std::fs;
+        use std::io::Write;
+        let today = SYSTEMTIME {
+            wYear: 2027,
+            wMonth: 1,
+            wDay: 2,
+            ..Default::default()
+        };
+        let root = std::env::temp_dir().join(format!(
+            "xl-resume-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut tracker = Tracker::new();
+        let now = tracker.started;
+        let mut files = Vec::new();
+        for age in [1, 2, 4, 20, 31] {
+            let dir = dated(&root, &days_before(&today, age).unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!(
+                "rollout-2026-12-30T08-00-00-00000000-0000-0000-0000-{age:012}.jsonl"
+            ));
+            let event = serde_json::json!({"timestamp":"2026-12-30T08:00:00Z","type":"event_msg",
+                    "payload":{"type":"task_started","started_at":now-10,"turn_id":format!("turn-{age}")}});
+            let mut file = File::create(&path).unwrap();
+            writeln!(file, "{event}").unwrap();
+            if age == 20 {
+                file.set_modified(UNIX_EPOCH).unwrap()
+            }
+            files.push(path);
+        }
+        assert_eq!(recent(&root, &[], &today, 2), files[..1]);
+        let paths = recent(&root, &[], &today, DISCOVERY_DAYS);
+        assert_eq!(paths.len(), 3);
+        assert!(files[..3].iter().all(|p| paths.contains(p)));
+        tracker.paths = paths
+            .into_iter()
+            .map(|p| {
+                let t = Tail::selected(&p).unwrap();
+                (p, t)
+            })
+            .collect();
+        tracker.scanned = Some(Instant::now());
+        let mut model = super::super::Model::default();
+        for e in tracker.update(false).1 {
+            model.observe(e)
+        }
+        let snap = model.snapshot();
+        assert_eq!((snap.active, snap.tasks.len()), (3, 3));
+        assert!(snap
+            .tasks
+            .iter()
+            .all(|t| t.elapsed_secs.is_some_and(|n| n >= 9)));
+        assert!(tracker.update(false).1.is_empty());
+        let done = serde_json::json!({"timestamp":"2026-12-30T08:01:00Z","type":"event_msg",
+            "payload":{"type":"task_complete","completed_at":now,"turn_id":"turn-4"}});
+        writeln!(
+            OpenOptions::new().append(true).open(&files[2]).unwrap(),
+            "{done}"
+        )
+        .unwrap();
+        for e in tracker.update(false).1 {
+            model.observe(e)
+        }
+        let snap = model.snapshot();
+        assert_eq!((snap.active, snap.tasks.len()), (2, 3));
+        assert_eq!(snap.tasks[2].state, "已完成");
+        assert!(snap.tasks[..2]
+            .iter()
+            .all(|t| t.elapsed_secs.is_some_and(|n| n >= 9)));
+    }
 
     #[test]
     fn monday_is_local_midnight_even_across_a_year_boundary() {

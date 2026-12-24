@@ -8,6 +8,7 @@ use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::{
     Foundation::*,
@@ -118,6 +119,86 @@ fn desktop_process(window: HWND) -> Option<OwnedHandle> {
         let mut current = 0;
         GetWindowThreadProcessId(window, &mut current);
         (cloaked == 0 && current == pid).then_some(process)
+    }
+}
+
+fn find_desktop() -> Option<OwnedHandle> {
+    unsafe extern "system" fn check(hwnd: HWND, data: LPARAM) -> i32 {
+        if let Some(process) = desktop_process(hwnd) {
+            // EnumWindows is synchronous. The pointer lives for this call only.
+            *(data as *mut Option<OwnedHandle>) = Some(process);
+            return 0;
+        }
+        1
+    }
+    let mut found: Option<OwnedHandle> = None;
+    unsafe { EnumWindows(Some(check), std::ptr::addr_of_mut!(found) as LPARAM) };
+    found
+}
+
+// Only a verified process exit may dismiss a linked pet. Closing or minimizing
+// a window, stopping the sign-in watcher, or failing to open a handle cannot.
+pub struct Companion {
+    state: Link,
+    next: Instant,
+}
+enum Link {
+    Detached,
+    Seeking(Instant),
+    Running(OwnedHandle),
+    Restarting,
+}
+
+impl Companion {
+    pub fn new(linked: bool) -> Self {
+        let now = Instant::now();
+        Self {
+            state: if linked {
+                Link::Seeking(now + Duration::from_secs(60))
+            } else {
+                Link::Detached
+            },
+            next: now,
+        }
+    }
+    pub fn should_exit(&mut self, enabled: bool) -> bool {
+        self.poll(Instant::now(), enabled, find_desktop)
+    }
+    fn poll(
+        &mut self,
+        now: Instant,
+        enabled: bool,
+        find: impl FnOnce() -> Option<OwnedHandle>,
+    ) -> bool {
+        if matches!(self.state, Link::Detached) || now < self.next {
+            return false;
+        }
+        self.next = now + Duration::from_millis(750);
+        match &self.state {
+            Link::Detached => (),
+            Link::Seeking(deadline) => {
+                if let Some(process) = find() {
+                    self.state = Link::Running(process)
+                } else if now >= *deadline {
+                    self.state = Link::Detached
+                }
+            }
+            Link::Running(process) => {
+                if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_OBJECT_0 {
+                    self.state = Link::Restarting;
+                    self.next = now + Duration::from_secs(3);
+                }
+            }
+            Link::Restarting => {
+                if let Some(process) = find() {
+                    self.state = Link::Running(process)
+                } else {
+                    self.state = Link::Detached;
+                    return enabled;
+                }
+            }
+        }
+        false
     }
 }
 
@@ -475,6 +556,47 @@ fn remove_registration(exe: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn signal() -> OwnedHandle {
+        unsafe {
+            let event = CreateEventW(null(), 1, 0, null());
+            assert!(!event.is_null());
+            OwnedHandle::from_raw_handle(event)
+        }
+    }
+    #[test]
+    fn linked_exit_requires_a_live_binding_and_respects_the_switch() {
+        let mut pet = Companion::new(false);
+        assert!(!pet.poll(Instant::now(), true, || panic!("standalone")));
+        for enabled in [true, false] {
+            let mut pet = Companion::new(true);
+            let now = Instant::now();
+            let at = |n| now + Duration::from_secs(n);
+            let handle = signal();
+            assert!(!pet.poll(now, enabled, || None));
+            assert!(!pet.poll(at(1), enabled, || Some(handle.try_clone().unwrap())));
+            assert!(!pet.poll(at(2), enabled, || panic!("no window polling while bound")));
+            assert_ne!(unsafe { SetEvent(handle.as_raw_handle()) }, 0);
+            assert!(!pet.poll(at(3), enabled, || None));
+            assert!(!pet.poll(at(5), enabled, || None));
+            assert_eq!(pet.poll(at(6), enabled, || None), enabled);
+        }
+    }
+    #[test]
+    fn restart_rebinds_and_unknown_startup_does_not_quit() {
+        let mut pet = Companion::new(true);
+        let now = Instant::now();
+        let at = |n| now + Duration::from_secs(n);
+        assert!(!pet.poll(at(65), true, || None));
+        assert!(!pet.poll(at(66), true, || panic!("timed out")));
+        let mut pet = Companion::new(true);
+        let handle = signal();
+        assert!(!pet.poll(at(1), true, || Some(handle.try_clone().unwrap())));
+        assert_ne!(unsafe { SetEvent(handle.as_raw_handle()) }, 0);
+        assert!(!pet.poll(at(2), true, || None));
+        assert!(!pet.poll(at(5), true, || Some(signal())));
+        assert!(!pet.poll(at(6), true, || panic!("already rebound")));
+        assert!(matches!(pet.state, Link::Running(_)));
+    }
     #[test]
     fn main_window_only() {
         assert!(is_desktop(CODEX_APP, r"C:\Package\app\ChatGPT.exe"));
