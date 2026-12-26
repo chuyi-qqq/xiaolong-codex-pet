@@ -78,22 +78,31 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
     let mut epoch = 0;
     let mut names = super::tasks::Titles::default();
     let mut sidebar = super::sidebar::Monitor::default();
+    let mut background = rollout::background::Monitor::default();
     loop {
         let Some(c) = core.upgrade() else {
             break;
         };
-        let enabled = {
+        let (enabled, checks) = {
             let m = c.model();
             if m.local_epoch != epoch {
                 epoch = m.local_epoch;
                 source = None;
                 names = super::tasks::Titles::default();
             }
-            m.local_enabled
+            (
+                m.local_enabled,
+                (m.local_enabled && m.titles_enabled && m.sidebar_enabled)
+                    .then_some(m.sidebar_epoch),
+            )
         };
         if enabled {
             let tracker = source.get_or_insert_with(rollout::Tracker::new);
             let (sample, events) = tracker.update(refresh);
+            let signals = background.poll(
+                checks.and_then(|_| tracker.desktop.identity()),
+                &tracker.tracked,
+            );
             let totals = tracker.turn_totals();
             let mut m = c.model();
             if m.local_enabled && m.local_epoch == epoch {
@@ -108,6 +117,11 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
                 for event in events {
                     m.observe(event);
                 }
+                if checks == Some(m.sidebar_epoch) {
+                    for signal in signals {
+                        m.desktop_signal(signal);
+                    }
+                }
                 m.reconcile(&tracker.replies);
                 let sessions = m.names_needed();
                 drop(m);
@@ -121,6 +135,7 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
             }
         } else {
             source = None;
+            background = rollout::background::Monitor::default();
         }
         // Let the last sender disconnect when the GUI closes. While disabled
         // there is no periodic wake-up and no open session handle.

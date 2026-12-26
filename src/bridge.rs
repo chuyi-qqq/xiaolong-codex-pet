@@ -67,6 +67,12 @@ const QUIET_SECS: u64 = 15 * 60;
 const SILENCE_LIMIT: u64 = 60 * 60;
 const TOOL_WAIT_LIMIT: u64 = 24 * 60 * 60;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fallback {
+    Reply,
+    Notice,
+}
+
 struct Turn {
     id: u64,
     change: Instant,
@@ -74,7 +80,7 @@ struct Turn {
     mood: Mood,
     local: bool,
     lost: Option<Instant>,
-    replied: bool,
+    fallback: Option<Fallback>,
     side: sidebar::Evidence,
     // Only the local lifecycle event can distinguish a successful terminal result
     // from a Stop hook or a failed (and possibly retried) model request.
@@ -96,7 +102,10 @@ impl Turn {
         if self.side.idle() {
             return "侧栏空闲";
         }
-        if self.replied {
+        if self.fallback == Some(Fallback::Notice) {
+            return "本轮已结束";
+        }
+        if self.fallback.is_some() {
             return "已回复";
         }
         match self.mood {
@@ -150,6 +159,60 @@ impl Model {
         self.tracked.extend_from_slice(current);
     }
 
+    // The desktop can issue a turn notification without recording its outcome.
+    // A later lifecycle row always wins, including cancellation and failure.
+    fn desktop_signal(&mut self, s: rollout::background::Signal) {
+        if !self.local_enabled
+            || !self.titles_enabled
+            || !self.sidebar_enabled
+            || !self.tracked.contains(&s.turn)
+        {
+            return;
+        }
+        let Some(t) = self
+            .turns
+            .iter_mut()
+            .find(|t| t.id == s.turn && t.session == Some(s.session))
+        else {
+            return;
+        };
+        if t.resolved
+            || t.mood == Mood::Approval
+            || t.lost.is_some()
+            || !(t.active() || t.side.idle() || t.fallback.is_some())
+        {
+            return;
+        }
+        let Some(age) = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| d.as_secs().checked_sub(s.stamp))
+        else {
+            return;
+        };
+        let prior = t.side.local_change(t.change).elapsed().as_secs();
+        if age > prior || (age == prior && (!s.ended || t.fallback == Some(Fallback::Notice))) {
+            return;
+        }
+        let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) else {
+            return;
+        };
+        if s.ended {
+            self.children.retain(|child| Some(child.root) != t.root);
+            t.mood = Mood::Unknown;
+            t.side = sidebar::Evidence::None;
+            t.fallback = Some(Fallback::Notice);
+        } else {
+            if t.side.idle() {
+                t.side = sidebar::Evidence::None;
+            }
+            t.side.progress();
+            t.mood = Mood::Working;
+            t.fallback = None;
+        }
+        t.change = at;
+    }
+
     fn reconcile(&mut self, replies: &[(u64, u64)]) {
         if replies.is_empty() {
             return;
@@ -187,7 +250,7 @@ impl Model {
             let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) else {
                 continue;
             };
-            turn.replied = true;
+            turn.fallback = Some(Fallback::Reply);
             turn.side = sidebar::Evidence::None;
             turn.mood = Mood::Unknown;
             turn.change = at;
@@ -257,14 +320,14 @@ impl Model {
             if let Some(start) = started {
                 prior.started = Some(prior.started.map_or(start, |old| old.min(start)));
             }
-            let resume = (prior.replied || prior.side.idle())
+            let resume = (prior.fallback.is_some() || prior.side.idle())
                 && change.saturating_duration_since(prior.side.local_change(prior.change))
                     >= Duration::from_secs(1);
             if resume && !resolved {
                 prior.change = change;
                 prior.side = sidebar::Evidence::None;
                 prior.mood = Mood::Working;
-                prior.replied = false;
+                prior.fallback = None;
             }
             if !resolved && prior.active() && change > prior.change {
                 prior.lost = None;
@@ -294,7 +357,7 @@ impl Model {
             change,
             local: true,
             lost: None,
-            replied: false,
+            fallback: None,
             side: sidebar::Evidence::None,
             resolved,
             session: Some(e.session),
@@ -377,7 +440,7 @@ impl Model {
             mood: next,
             local: false,
             lost: None,
-            replied: false,
+            fallback: None,
             side: sidebar::Evidence::None,
             resolved: next == Mood::Interrupted,
             session,
@@ -519,7 +582,8 @@ impl Model {
                     name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
                         _ if t.side.idle() => "侧栏空闲",
-                        _ if t.replied => "已回复",
+                        _ if t.fallback == Some(Fallback::Notice) => "已结束",
+                        _ if t.fallback.is_some() => "已回复",
                         Mood::Thinking | Mood::Working if t.side.running() => "运行中",
                         _ if t.active() && !self.live(t) => "待核实",
                         Mood::Thinking | Mood::Working

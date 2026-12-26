@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.4    Windows x64
+XiaoLong · Moon Blossom    0.12.5    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -101,16 +101,21 @@ USAGE
   or changed logs. Active main tasks have priority over background sessions.
   Up to 12 logs are followed at a time. If a large write obscures the last task
   event, the reader can look back up to 8 MiB. File changes alone never start
-  a task. Codex → Check sidebar status is on by default. For open local turns,
-  XiaoLong checks visible Codex sidebar rows about every eight seconds through
-  Windows UI Automation. Full titles must match uniquely in the recent local index
-  and sidebar. Matching stays in memory. No screenshots, clicks or uploads.
+  a task. Codex → Sidebar and background is on by default. XiaoLong checks
+  accessible sidebar rows about every eight seconds via Windows UI Automation,
+  even when minimized. Full titles must match uniquely in the sidebar and local
+  index. It never restores windows, opens the sidebar, clicks, captures screenshots
+  or uploads data. Even with the sidebar collapsed, XiaoLong can check the current
+  Microsoft Store app's local diagnostic logs for progress and end notices.
+  It matches only timestamps and session and turn IDs in memory. An end notice
+  alone means Ended, never success. It cannot dismiss a pending approval. Notices
+  may be missing or change across versions.
   Live means a busy marker is present. After it disappears, two consecutive
   checks of the same intact row with no new work change the label to Idle and
   remove the turn from the active count. This cannot confirm success or dismiss
-  an approval. The sidebar alone never creates tasks. Privacy mode, turning off
-  local reading, hiding tasks or hiding names pauses checks. A hidden, minimized,
-  ambiguous or incompatible sidebar leaves local events in charge.
+  an approval. Neither check creates tasks. Privacy mode, turning off local
+  reading, hiding tasks or hiding names pauses both checks. When unavailable,
+  local session records still work.
   After 15 quiet minutes without confirmation, Tracking means the last event for this
   turn is still open in a readable log and belongs to the current Codex desktop
   lifetime. The timer continues. Pending approvals keep their Review label.

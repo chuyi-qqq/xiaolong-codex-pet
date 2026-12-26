@@ -144,6 +144,16 @@ pub(crate) struct DesktopLifetime {
 }
 
 impl DesktopLifetime {
+    pub(crate) fn identity(&self) -> Option<(u32, u64)> {
+        let (process, since) = self.bound.as_ref()?;
+        let handle = process.as_raw_handle();
+        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_TIMEOUT {
+            return None;
+        }
+        let pid = unsafe { GetProcessId(handle) };
+        (pid != 0).then_some((pid, *since))
+    }
+
     pub(crate) fn start_time(&mut self) -> Option<u64> {
         if let Some((process, since)) = &self.bound {
             if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT {

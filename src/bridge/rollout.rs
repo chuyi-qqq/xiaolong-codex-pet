@@ -609,6 +609,7 @@ fn dated(root: &Path, day: &SYSTEMTIME) -> PathBuf {
 const QUICK_DAYS: u64 = 8;
 const DISCOVERY_DAYS: u64 = 31;
 const MAX_TAILS: usize = 12;
+pub(super) mod background;
 mod discovery;
 
 fn local_home() -> Option<PathBuf> {
@@ -726,7 +727,7 @@ fn index_names_are_latest_scoped_and_sanitized() {
 
 pub(super) struct Tracker {
     discovery: discovery::Discovery,
-    desktop: crate::launch::DesktopLifetime,
+    pub(super) desktop: crate::launch::DesktopLifetime,
     pub(super) tracked: Vec<u64>,
     pub(super) replies: Vec<(u64, u64)>,
     pub(super) tools: Vec<u64>,

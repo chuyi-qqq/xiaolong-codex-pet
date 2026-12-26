@@ -17,7 +17,7 @@ fn desktop_windows() -> Vec<HWND> {
         hwnd: windows_sys::Win32::Foundation::HWND,
         data: isize,
     ) -> i32 {
-        if IsIconic(hwnd) == 0 && crate::launch::desktop_process(hwnd).is_some() {
+        if crate::launch::desktop_process(hwnd).is_some() {
             let out = &mut *(data as *mut Vec<HWND>);
             out.push(HWND(hwnd));
             return (out.len() < 2) as i32;
@@ -47,6 +47,7 @@ pub(super) fn key(title: &str) -> Option<u64> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mark {
     Working,
+    Background,
     Clear,
 }
 
@@ -97,10 +98,22 @@ unsafe fn scan(client: &IUIAutomation2) -> Result<Rows> {
     let &[hwnd] = handles.as_slice() else {
         return Ok(rows);
     };
+    let minimized = IsIconic(hwnd.0) != 0;
     let root = client.ElementFromHandle(hwnd)?;
     let nav =
         client.CreatePropertyCondition(UIA_AriaRolePropertyId, &VARIANT::from("navigation"))?;
-    let bars = root.FindAll(TreeScope_Descendants, &nav)?;
+    let side = client.CreatePropertyConditionEx(
+        UIA_ClassNamePropertyId,
+        &VARIANT::from("sidebar-foreground"),
+        PropertyConditionFlags_MatchSubstring,
+    )?;
+    let bar = root.FindFirst(
+        TreeScope_Descendants,
+        &client.CreateAndCondition(&nav, &side)?,
+    )?;
+    if bar.CurrentIsOffscreen()?.as_bool() {
+        return Ok(rows);
+    }
     let buttons = client.CreatePropertyConditionEx(
         UIA_ClassNamePropertyId,
         &VARIANT::from("app-action-sidebar-thread-selected"),
@@ -116,37 +129,28 @@ unsafe fn scan(client: &IUIAutomation2) -> Result<Rows> {
     ] {
         cache.AddProperty(p)?;
     }
-    for i in 0..bars.Length()?.min(6) {
-        let bar = bars.GetElement(i)?;
-        if bar.CurrentIsOffscreen()?.as_bool()
-            || !bar
-                .CurrentClassName()?
-                .to_string()
-                .split_ascii_whitespace()
-                .any(|s| s == "sidebar-foreground")
+    let list = bar.FindAllBuildCache(TreeScope_Descendants, &buttons, &cache)?;
+    if list.Length()? > 512 {
+        return Ok(Rows::new());
+    }
+    for j in 0..list.Length()? {
+        let row = list.GetElement(j)?;
+        let class = row.CachedClassName()?.to_string();
+        if row.CachedIsOffscreen()?.as_bool()
+            || row.CachedAriaRole()? != "button"
+            || !class.split_ascii_whitespace().any(|s| s == "sidebar-item")
         {
             continue;
         }
-        let list = bar.FindAllBuildCache(TreeScope_Descendants, &buttons, &cache)?;
-        if list.Length()? > 512 {
-            return Ok(Rows::new());
-        }
-        for j in 0..list.Length()? {
-            let row = list.GetElement(j)?;
-            let class = row.CachedClassName()?.to_string();
-            if row.CachedIsOffscreen()?.as_bool()
-                || row.CachedAriaRole()? != "button"
-                || !class.split_ascii_whitespace().any(|s| s == "sidebar-item")
-            {
-                continue;
-            }
-            if let Some(name) = key(&row.CachedName()?.to_string()) {
-                let mark = row_mark(&row).ok().flatten();
-                insert(&mut rows, name, mark);
-            }
+        if let Some(name) = key(&row.CachedName()?.to_string()) {
+            let mark = match row_mark(&row).ok().flatten() {
+                Some(Mark::Working) if minimized => Some(Mark::Background),
+                other => other,
+            };
+            insert(&mut rows, name, mark);
         }
     }
-    if IsIconic(hwnd.0) != 0 || crate::launch::desktop_process(hwnd.0).is_none() {
+    if (IsIconic(hwnd.0) != 0) != minimized || crate::launch::desktop_process(hwnd.0).is_none() {
         rows.clear()
     }
     Ok(rows)
@@ -160,6 +164,7 @@ pub(super) enum Evidence {
     Seen {
         title: u64,
         live: Option<Instant>,
+        minimized: bool,
         clear: Option<Instant>,
     },
     Idle {
@@ -173,7 +178,17 @@ impl Evidence {
     }
 
     pub(super) fn confirmed(self) -> bool {
-        self.running() && matches!(self, Self::Seen { clear: None, .. })
+        // A minimized renderer can freeze on a stale spinner. Its presence must
+        // never veto a final reply recorded for the matching turn.
+        self.running()
+            && matches!(
+                self,
+                Self::Seen {
+                    clear: None,
+                    minimized: false,
+                    ..
+                }
+            )
     }
 
     pub(super) fn idle(self) -> bool {
@@ -199,7 +214,7 @@ impl Turn {
         if self.resolved || (!self.active() && !self.side.idle()) || self.change > started {
             return;
         }
-        if let Some((title, Mark::Working)) = signal {
+        if let Some((title, state @ (Mark::Working | Mark::Background))) = signal {
             if let Evidence::Idle { previous } = self.side {
                 self.change = previous;
                 self.mood = Mood::Working;
@@ -207,11 +222,15 @@ impl Turn {
             self.side = Evidence::Seen {
                 title,
                 live: Some(started),
+                minimized: state == Mark::Background,
                 clear: None,
             };
             return;
         }
-        let Evidence::Seen { title, live, clear } = &mut self.side else {
+        let Evidence::Seen {
+            title, live, clear, ..
+        } = &mut self.side
+        else {
             return;
         };
         if signal != Some((*title, Mark::Clear)) || self.mood == Mood::Approval {
@@ -402,6 +421,81 @@ mod tests {
             HashMap::from([(7, Some(9))]),
             Instant::now(),
         );
+    }
+
+    fn background(ended: bool, age: u64) -> rollout::background::Signal {
+        rollout::background::Signal {
+            session: 9,
+            turn: 2,
+            stamp: now() - age,
+            ended,
+        }
+    }
+
+    #[test]
+    fn minimized_spinner_does_not_override_an_explicit_final_answer() {
+        let mut m = task();
+        sample(&mut m, Some(Mark::Background));
+        assert_eq!(m.snapshot().tasks[0].state, "运行中");
+        m.reconcile(&[(2, now() - 20)]);
+        assert_eq!(m.snapshot().task, "已回复");
+        assert_eq!(m.snapshot().active, 0);
+    }
+
+    #[test]
+    fn background_progress_recovers_a_quiet_turn_without_any_sidebar() {
+        let mut m = task();
+        let start = Instant::now() - Duration::from_secs(7200);
+        m.turns[0].change = start;
+        m.turns[0].started = Some(start);
+        assert_eq!(m.snapshot().active, 0);
+        m.desktop_signal(background(false, 40));
+        assert_eq!(m.snapshot().active, 1);
+        assert_eq!(m.turns[0].started, Some(start));
+        m.desktop_signal(background(true, 75));
+        assert_eq!(m.snapshot().active, 1);
+        m.desktop_signal(background(true, 20));
+        assert_eq!(m.snapshot().task, "本轮已结束");
+        assert_eq!(m.snapshot().active, 0);
+        let changed = m.turns[0].change;
+        m.desktop_signal(background(true, 20));
+        assert_eq!(m.turns[0].change, changed);
+        m.desktop_signal(background(false, 1));
+        assert_eq!(m.snapshot().active, 1);
+    }
+
+    #[test]
+    fn desktop_notification_beats_stale_spinner_but_not_formal_outcomes() {
+        for outcome in [Mood::Error, Mood::Interrupted, Mood::Done] {
+            let mut m = task();
+            sample(&mut m, Some(Mark::Background));
+            m.desktop_signal(background(true, 10));
+            assert_eq!(m.snapshot().tasks[0].state, "已结束");
+            assert_ne!(m.snapshot().mood, Mood::Done);
+            m.observe(event(outcome, 1));
+            m.desktop_signal(background(false, 0));
+            assert_eq!(m.snapshot().mood, outcome);
+        }
+    }
+
+    #[test]
+    fn never_close_another_turn_or_override_privacy_or_approval() {
+        let mut m = task();
+        let s = background(true, 5);
+        m.desktop_signal(rollout::background::Signal { session: 10, ..s });
+        m.desktop_signal(rollout::background::Signal { turn: 3, ..s });
+        m.desktop_signal(rollout::background::Signal {
+            stamp: now() + 100,
+            ..s
+        });
+        assert_eq!(m.snapshot().active, 1);
+        m.titles_enabled = false;
+        m.desktop_signal(s);
+        assert_eq!(m.snapshot().active, 1);
+        m.titles_enabled = true;
+        m.turns[0].mood = Mood::Approval;
+        m.desktop_signal(s);
+        assert_eq!(m.snapshot().mood, Mood::Approval);
     }
 
     #[test]

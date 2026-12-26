@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "xiaolong"
-version = "0.12.4"
+version = "0.12.5"
 dependencies = [
  "png",
  "serde",

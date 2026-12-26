@@ -855,8 +855,8 @@ impl Sheet {
             _ => {
                 let subtitle = if p.sidebar && !(p.local && p.titles_enabled()) {
                     tr(
-                        "侧栏核对已暂停 · 需显示会话名",
-                        "Sidebar paused · Check privacy",
+                        "核对已暂停 · 检查读取与隐私设置",
+                        "Checks paused · Check privacy",
                     )
                 } else {
                     tr(
@@ -879,7 +879,7 @@ impl Sheet {
                     ),
                     (
                         74,
-                        tr("侧边栏状态核对", "Check sidebar status"),
+                        tr("侧栏与后台核对", "Sidebar and background"),
                         Some(p.sidebar),
                     ),
                     (
