@@ -617,23 +617,57 @@ fn local_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))
 }
-pub(super) fn titles(sessions: &[u64]) -> Option<Vec<(u64, String)>> {
+fn index() -> Option<(Vec<u8>, bool)> {
     let mut file = open(&local_home()?.join("session_index.jsonl"))?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(128 * 1024);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = Vec::new();
     file.take(len - start).read_to_end(&mut tail).ok()?;
-    Some(parse_titles(&tail, start > 0, sessions))
+    Some((tail, start > 0))
 }
+
+pub(super) fn titles(sessions: &[u64]) -> Option<Vec<(u64, String)>> {
+    let (tail, partial) = index()?;
+    Some(parse_titles(&tail, partial, sessions))
+}
+
 fn parse_titles(bytes: &[u8], partial: bool, sessions: &[u64]) -> Vec<(u64, String)> {
+    let mut names = Vec::new();
+    visit_names(bytes, partial, |id, title| {
+        if sessions.contains(&id) {
+            if let Some(label) = super::tasks::safe_label(title) {
+                names.push((id, label));
+            }
+        }
+    });
+    names
+}
+
+pub(super) fn sidebar_keys() -> Option<std::collections::HashMap<u64, Option<u64>>> {
+    let (tail, partial) = index()?;
+    Some(unique_names(&tail, partial))
+}
+
+fn unique_names(bytes: &[u8], partial: bool) -> std::collections::HashMap<u64, Option<u64>> {
+    let mut keys = std::collections::HashMap::new();
+    visit_names(bytes, partial, |id, title| {
+        if let Some(key) = super::sidebar::key(title) {
+            keys.entry(key)
+                .and_modify(|v| *v = None)
+                .or_insert(Some(id));
+        }
+    });
+    keys
+}
+
+fn visit_names(bytes: &[u8], partial: bool, mut visit: impl FnMut(u64, &str)) {
     #[derive(Deserialize)]
     struct Name<'a> {
         id: &'a str,
         thread_name: std::borrow::Cow<'a, str>,
     }
-    let mut taken = Vec::new();
-    let mut names = Vec::new();
+    let mut taken = std::collections::HashSet::new();
     let lines: Vec<_> = bytes
         .split_inclusive(|v| *v == b'\n')
         .skip(usize::from(partial))
@@ -646,18 +680,23 @@ fn parse_titles(bytes: &[u8], partial: bool, sessions: &[u64]) -> Vec<(u64, Stri
             continue;
         };
         let id = fingerprint(entry.id);
-        if !sessions.contains(&id) || taken.contains(&id) {
-            continue;
-        }
-        taken.push(id);
-        if let Some(title) = super::tasks::safe_label(&entry.thread_name) {
-            names.push((id, title))
-        }
-        if taken.len() == sessions.len() {
-            break;
+        if taken.insert(id) {
+            visit(id, &entry.thread_name);
         }
     }
-    names
+}
+
+#[test]
+fn exact_title_matching_excludes_duplicates_and_old_names() {
+    let data = br#"{"id":"first","thread_name":"Old"}
+{"id":"other","thread_name":"Shared"}
+{"id":"new","thread_name":"Shared"}
+{"id":"first","thread_name":"New"}
+{"id":"lost","thread_name":"unfinished"}"#;
+    let keys = unique_names(data, false);
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[&fingerprint("New")], Some(fingerprint("first")));
+    assert_eq!(keys[&fingerprint("Shared")], None);
 }
 #[test]
 fn index_names_are_latest_scoped_and_sanitized() {

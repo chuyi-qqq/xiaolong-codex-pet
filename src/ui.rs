@@ -108,6 +108,8 @@ struct Prefs {
     show_quota: bool,
     show_task: bool,
     show_names: bool,
+    #[serde(skip_serializing_if = "Prefs::sidebar_default")]
+    sidebar: bool,
     private: bool,
     night: bool,
     roam: bool,
@@ -121,6 +123,9 @@ struct Prefs {
     language: Language,
 }
 impl Prefs {
+    fn sidebar_default(value: &bool) -> bool {
+        *value
+    }
     fn titles_enabled(&self) -> bool {
         !self.private && self.show_names && self.show_task
     }
@@ -141,6 +146,7 @@ impl Default for Prefs {
             show_quota: true,
             show_task: true,
             show_names: true,
+            sidebar: true,
             private: false,
             night: false,
             roam: true,
@@ -1378,7 +1384,8 @@ impl Scene {
                 self.panel.tasks(&[]);
                 self.badge.hide();
                 self.badge.tasks(&[]);
-                self.bridge.set_titles(self.prefs.titles_enabled());
+                self.bridge
+                    .set_titles(self.prefs.titles_enabled(), self.prefs.sidebar);
                 self.resident.reset_hint();
                 let snap = self.bridge.snapshot();
                 if self.in_tray
@@ -1391,15 +1398,17 @@ impl Scene {
                 self.popup.refresh_content(snap);
                 self.persist();
             }
-            27..=29 | 53 => {
+            27..=29 | 53 | 74 => {
                 let toggle = match id {
                     27 => &mut self.prefs.show_quota,
                     28 => &mut self.prefs.show_task,
                     53 => &mut self.prefs.show_names,
+                    74 => &mut self.prefs.sidebar,
                     _ => &mut self.prefs.roam,
                 };
                 *toggle = !*toggle;
-                self.bridge.set_titles(self.prefs.titles_enabled());
+                self.bridge
+                    .set_titles(self.prefs.titles_enabled(), self.prefs.sidebar);
                 self.resident.reset_hint();
                 self.persist();
             }
@@ -1801,7 +1810,7 @@ fn show(root: PathBuf, demo: bool, linked: bool) -> Result<(), String> {
         });
         let surface = Surface::new(n)?;
         let bridge = Bridge::start(root.clone(), prefs.local);
-        bridge.set_titles(prefs.titles_enabled());
+        bridge.set_titles(prefs.titles_enabled(), prefs.sidebar);
         let hicon = icon();
         let now = Instant::now();
         let result = {
@@ -2120,7 +2129,16 @@ mod tests {
             serde_json::from_str(r#"{"scale":168,"local":false,"pos":[-200,150]}"#).unwrap();
         assert!(prefs.roam && prefs.show_quota && prefs.show_task);
         assert!(!prefs.local && !prefs.private && prefs.quit_with_codex);
-        assert!(prefs.titles_enabled());
+        assert!(prefs.titles_enabled() && prefs.sidebar);
+        let off = Prefs {
+            sidebar: false,
+            ..Prefs::default()
+        };
+        assert!(
+            !serde_json::from_slice::<Prefs>(&serde_json::to_vec(&off).unwrap())
+                .unwrap()
+                .sidebar
+        );
         let private = Prefs {
             quit_with_codex: false,
             private: true,

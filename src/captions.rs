@@ -21,6 +21,8 @@ pub fn status(value: &str) -> &str {
         "等确认" => "Review",
         "思考中" => "Thinking",
         "进行中" => "Active",
+        "运行中" => "Live",
+        "侧栏空闲" => "Idle",
         "跟踪中" => "Tracking",
         "活跃" => "Active",
         "已完成" => "Done",

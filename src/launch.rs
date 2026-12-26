@@ -69,7 +69,7 @@ fn is_desktop(app_id: &str, exe: &str) -> bool {
     exe.ends_with(r"\app\chatgpt.exe") || exe.ends_with(r"\app\codex.exe")
 }
 
-fn desktop_process(window: HWND) -> Option<OwnedHandle> {
+pub(crate) fn desktop_process(window: HWND) -> Option<OwnedHandle> {
     unsafe {
         if window.is_null()
             || IsWindowVisible(window) == 0

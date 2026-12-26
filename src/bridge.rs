@@ -1,6 +1,7 @@
 use crate::language::tr;
 mod quota;
 mod rollout;
+mod sidebar;
 mod tasks;
 pub use tasks::TaskRow;
 mod usage;
@@ -74,6 +75,7 @@ struct Turn {
     local: bool,
     lost: Option<Instant>,
     replied: bool,
+    side: sidebar::Evidence,
     // Only the local lifecycle event can distinguish a successful terminal result
     // from a Stop hook or a failed (and possibly retried) model request.
     resolved: bool,
@@ -90,6 +92,9 @@ impl Turn {
         let age = self.change.elapsed().as_secs();
         if age >= 1800 {
             return "暂无任务";
+        }
+        if self.side.idle() {
+            return "侧栏空闲";
         }
         if self.replied {
             return "已回复";
@@ -110,6 +115,8 @@ struct Model {
     turns: VecDeque<Turn>,
     children: VecDeque<rollout::Activity>,
     titles_enabled: bool,
+    sidebar_enabled: bool,
+    sidebar_epoch: u64,
     titles: Vec<(u64, String)>,
     per_task: Vec<(u64, u64)>,
     // Only unfinished turns still present in readable tails of this desktop run.
@@ -136,6 +143,7 @@ impl Model {
                 turn.lost = None;
             } else if self.tracked.contains(&turn.id) {
                 turn.lost = Some(Instant::now());
+                turn.side = sidebar::Evidence::None;
             }
         }
         self.tracked.clear();
@@ -152,20 +160,35 @@ impl Model {
             .as_secs();
         for &(id, stamp) in replies {
             self.children.retain(|c| c.turn != id);
-            let Some(turn) = self.turns.iter_mut().find(|t| t.id == id && t.active()) else {
+            let Some(turn) = self
+                .turns
+                .iter_mut()
+                .find(|t| t.id == id && (t.active() || t.side.idle()))
+            else {
                 continue;
             };
+            if turn.side.confirmed() {
+                continue;
+            }
             let Some(age) = now.checked_sub(stamp) else {
                 continue;
             };
             // A later tool/approval hook is stronger than an earlier final message.
-            if turn.change.elapsed().as_secs().saturating_add(1) < age {
+            if turn
+                .side
+                .local_change(turn.change)
+                .elapsed()
+                .as_secs()
+                .saturating_add(1)
+                < age
+            {
                 continue;
             }
             let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) else {
                 continue;
             };
             turn.replied = true;
+            turn.side = sidebar::Evidence::None;
             turn.mood = Mood::Unknown;
             turn.change = at;
         }
@@ -234,15 +257,18 @@ impl Model {
             if let Some(start) = started {
                 prior.started = Some(prior.started.map_or(start, |old| old.min(start)));
             }
-            if prior.replied
-                && !resolved
-                && change.saturating_duration_since(prior.change) >= Duration::from_secs(1)
-            {
+            let resume = (prior.replied || prior.side.idle())
+                && change.saturating_duration_since(prior.side.local_change(prior.change))
+                    >= Duration::from_secs(1);
+            if resume && !resolved {
+                prior.change = change;
+                prior.side = sidebar::Evidence::None;
                 prior.mood = Mood::Working;
                 prior.replied = false;
             }
             if !resolved && prior.active() && change > prior.change {
                 prior.lost = None;
+                prior.side.progress();
                 prior.change = change;
             }
             // Tool/approval hooks outrank a delayed start. A final result can still
@@ -269,6 +295,7 @@ impl Model {
             local: true,
             lost: None,
             replied: false,
+            side: sidebar::Evidence::None,
             resolved,
             session: Some(e.session),
             root: Some(e.root),
@@ -295,6 +322,7 @@ impl Model {
                 if matches!(p.outcome, Some(Outcome::Completed)) {
                     if let Some(t) = self.turns.iter_mut().find(|t| t.id == p.turn && t.active()) {
                         t.change = Instant::now();
+                        t.side.progress();
                         t.lost = None;
                         return false;
                     }
@@ -350,6 +378,7 @@ impl Model {
             local: false,
             lost: None,
             replied: false,
+            side: sidebar::Evidence::None,
             resolved: next == Mood::Interrupted,
             session,
             root,
@@ -361,7 +390,8 @@ impl Model {
     fn live(&self, t: &Turn) -> bool {
         t.active()
             && t.lost.is_none()
-            && self.fresh(t.id, t.change.elapsed().as_secs(), t.mood == Mood::Approval)
+            && (t.side.running()
+                || self.fresh(t.id, t.change.elapsed().as_secs(), t.mood == Mood::Approval))
     }
 
     fn limit(&self, id: u64, approval: bool) -> u64 {
@@ -488,7 +518,9 @@ impl Model {
                     }),
                     name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
+                        _ if t.side.idle() => "侧栏空闲",
                         _ if t.replied => "已回复",
+                        Mood::Thinking | Mood::Working if t.side.running() => "运行中",
                         _ if t.active() && !self.live(t) => "待核实",
                         Mood::Thinking | Mood::Working
                             if t.change.elapsed().as_secs() >= QUIET_SECS =>
@@ -555,7 +587,7 @@ impl Model {
             let age = t.change.elapsed().as_secs();
             if t.active() {
                 if self.live(t) {
-                    quiet |= age >= QUIET_SECS;
+                    quiet |= age >= QUIET_SECS && !t.side.running();
                     if active == 0 || t.mood == Mood::Approval {
                         mood = t.mood;
                     }
@@ -719,9 +751,13 @@ impl Bridge {
         let _ = self.core.refresh.try_send(true);
     }
 
-    pub fn set_titles(&self, enabled: bool) {
+    pub fn set_titles(&self, enabled: bool, sidebar: bool) {
         let mut m = self.core.model();
+        if m.titles_enabled != enabled || m.sidebar_enabled != sidebar {
+            m.reset_sidebar();
+        }
         m.titles_enabled = enabled;
+        m.sidebar_enabled = sidebar;
         if !enabled {
             m.titles.clear()
         }
@@ -731,6 +767,7 @@ impl Bridge {
         let mut m = self.core.model();
         if m.local_enabled != enabled {
             m.local_epoch = m.local_epoch.wrapping_add(1);
+            m.reset_sidebar();
         }
         m.local_enabled = enabled;
         if !enabled {

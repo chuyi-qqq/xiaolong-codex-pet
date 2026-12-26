@@ -77,6 +77,7 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
     let mut refresh = true;
     let mut epoch = 0;
     let mut names = super::tasks::Titles::default();
+    let mut sidebar = super::sidebar::Monitor::default();
     loop {
         let Some(c) = core.upgrade() else {
             break;
@@ -115,6 +116,8 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
                 if model.titles_enabled && model.local_enabled && model.local_epoch == epoch {
                     model.titles = titles
                 }
+                drop(model);
+                sidebar.poll(&c);
             }
         } else {
             source = None;

@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.3    Windows x64
+XiaoLong · Moon Blossom    0.12.4    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -101,13 +101,23 @@ USAGE
   or changed logs. Active main tasks have priority over background sessions.
   Up to 12 logs are followed at a time. If a large write obscures the last task
   event, the reader can look back up to 8 MiB. File changes alone never start
-  a task. After 15 minutes of silence, Tracking means the last event for this
+  a task. Codex → Check sidebar status is on by default. For open local turns,
+  XiaoLong checks visible Codex sidebar rows about every eight seconds through
+  Windows UI Automation. Full titles must match uniquely in the recent local index
+  and sidebar. Matching stays in memory. No screenshots, clicks or uploads.
+  Live means a busy marker is present. After it disappears, two consecutive
+  checks of the same intact row with no new work change the label to Idle and
+  remove the turn from the active count. This cannot confirm success or dismiss
+  an approval. The sidebar alone never creates tasks. Privacy mode, turning off
+  local reading, hiding tasks or hiding names pauses checks. A hidden, minimized,
+  ambiguous or incompatible sidebar leaves local events in charge.
+  After 15 quiet minutes without confirmation, Tracking means the last event for this
   turn is still open in a readable log and belongs to the current Codex desktop
   lifetime. The timer continues. Pending approvals keep their Review label.
   If the end event is missing, an explicit final answer followed by about 12 quiet
   seconds changes the label to Replied. This does not confirm success. A later
   result takes precedence and further work can restore the task.
-  With neither signal, the silence limit is one hour, or 24 hours for a known
+  Without sidebar confirmation or an end signal, the silence limit is one hour, or 24 hours for a known
   tool or approval wait. There is no limit on total task duration. Without
   corroboration a task can become Unknown sooner. Unknown tasks leave the active
   count immediately and hide after 30 minutes. Fresh activity brings them back.

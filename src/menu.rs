@@ -292,7 +292,10 @@ impl Sheet {
         self.dot(if on { 284. } else { 268. }, y, 7., 0xffffff)
     }
     fn row(&mut self, id: u32, y: f32, label: &str, on: Option<bool>) {
-        self.hit(id, [26., y - 19., 288., 38.], 11.);
+        self.row_hit(id, y, label, on, 38.);
+    }
+    fn row_hit(&mut self, id: u32, y: f32, label: &str, on: Option<bool>, height: f32) {
+        self.hit(id, [26., y - height / 2., 288., height], 11.);
         self.txt(label, 45., y - 7., 14., false, DARK);
         if let Some(enabled) = on {
             self.switch(y, enabled)
@@ -850,59 +853,61 @@ impl Sheet {
                 self.row(54, 392., tr("收进托盘", "Hide in tray"), None);
             }
             _ => {
-                self.back(
-                    tr("Codex 联动", "Codex"),
+                let subtitle = if p.sidebar && !(p.local && p.titles_enabled()) {
                     tr(
-                        "使用本机记录，无需再登录",
-                        "Uses local data · No extra sign-in",
+                        "侧栏核对已暂停 · 需显示会话名",
+                        "Sidebar paused · Check privacy",
+                    )
+                } else {
+                    tr(
+                        "仅读取本机状态，无需登录",
+                        "Local status · No extra sign-in",
+                    )
+                };
+                self.back(tr("Codex 联动", "Codex"), subtitle);
+                let rows = [
+                    (9, tr("随 Codex 启动", "Launch with Codex"), Some(watch)),
+                    (
+                        73,
+                        tr("随 Codex 退出", "Quit with Codex"),
+                        Some(p.quit_with_codex),
                     ),
-                );
-                self.row(
-                    9,
-                    90.,
-                    tr("随 Codex 启动", "Launch with Codex"),
-                    Some(watch),
-                );
-                self.row(
-                    73,
-                    128.,
-                    tr("随 Codex 退出", "Quit with Codex"),
-                    Some(p.quit_with_codex),
-                );
-                self.row(
-                    26,
-                    166.,
-                    tr("读取近期任务与用量", "Read recent tasks and usage"),
-                    Some(p.local),
-                );
-                self.line(&[[39., 186.], [297., 186.]], 0xe6def4, 1.);
-                self.row(
-                    27,
-                    206.,
-                    tr("头顶显示剩余额度", "Show quota above pet"),
-                    Some(p.show_quota),
-                );
-                self.row(
-                    28,
-                    244.,
-                    tr("头顶显示任务状态", "Show status above pet"),
-                    Some(p.show_task),
-                );
-                self.row(
-                    53,
-                    282.,
-                    tr("显示任务会话名", "Show session names"),
-                    Some(p.show_names),
-                );
-                self.line(&[[39., 302.], [297., 302.]], 0xe6def4, 1.);
-                self.row(
-                    1,
-                    322.,
-                    tr("额度与 Token 用量", "Quota and token usage"),
-                    None,
-                );
-                self.row(2, 360., tr("刷新用量", "Refresh usage"), None);
-                self.row(8, 398., tr("打开 Codex", "Open Codex"), None);
+                    (
+                        26,
+                        tr("读取近期任务与用量", "Read recent tasks and usage"),
+                        Some(p.local),
+                    ),
+                    (
+                        74,
+                        tr("侧边栏状态核对", "Check sidebar status"),
+                        Some(p.sidebar),
+                    ),
+                    (
+                        27,
+                        tr("头顶显示剩余额度", "Show quota above pet"),
+                        Some(p.show_quota),
+                    ),
+                    (
+                        28,
+                        tr("头顶显示任务状态", "Show status above pet"),
+                        Some(p.show_task),
+                    ),
+                    (
+                        53,
+                        tr("显示任务会话名", "Show session names"),
+                        Some(p.show_names),
+                    ),
+                    (1, tr("额度与 Token 用量", "Quota and token usage"), None),
+                    (2, tr("刷新用量", "Refresh usage"), None),
+                    (8, tr("打开 Codex", "Open Codex"), None),
+                ];
+                for (i, (id, label, state)) in rows.into_iter().enumerate() {
+                    let y = 89. + i as f32 * 35.;
+                    if matches!(id, 27 | 1) {
+                        self.line(&[[39., y - 17.5], [297., y - 17.5]], 0xe6def4, 1.);
+                    }
+                    self.row_hit(id, y, label, state, 34.);
+                }
             }
         }
     }
@@ -1254,7 +1259,7 @@ impl Popup {
                 self.draw(p);
                 None
             }
-            4 | 6 | 25..=29 | 50..=53 | 55 | 58..=63 | 70..=73 => Some(action),
+            4 | 6 | 25..=29 | 50..=53 | 55 | 58..=63 | 70..=74 => Some(action),
             _ => {
                 self.hide();
                 Some(action)
@@ -1322,6 +1327,7 @@ mod tests {
             }
             assert_eq!(click(&mut popup, 100, &p), None);
             assert_eq!(click(&mut popup, 103, &p), None);
+            assert_eq!(click(&mut popup, 74, &p), Some(74));
             assert_eq!(click(&mut popup, 73, &p), Some(73));
             p.quit_with_codex = !p.quit_with_codex;
             popup.redraw(&p);

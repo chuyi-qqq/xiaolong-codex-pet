@@ -1064,7 +1064,12 @@ fn card_content(
             runtime,
             tasks
                 .iter()
-                .filter(|r| matches!(r.state, "进行中" | "思考中" | "等确认" | "跟踪中"))
+                .filter(|r| {
+                    matches!(
+                        r.state,
+                        "进行中" | "运行中" | "思考中" | "等确认" | "跟踪中"
+                    )
+                })
                 .nth(1)
                 .is_some(),
         );
