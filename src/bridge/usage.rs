@@ -61,7 +61,7 @@ fn add(value: &mut Option<u64>, amount: u64) {
 }
 
 impl Stream {
-    // Re-selecting a session after it left the four open tails must not
+    // Re-selecting a session after it left the open tails must not
     // re-charge old snapshots. A skipped interval may hide a turn boundary.
     pub(super) fn advance(&mut self, start: u64, end: u64) -> bool {
         if end <= self.offset {
@@ -96,7 +96,9 @@ impl Stream {
                     reported: false,
                 });
             }
-            if let (Some(report), Some(turn)) = (e.reported, &mut self.turn) {
+            if let (Some(report), Some(turn)) =
+                (e.reported.filter(|r| r.turn.is_some()), &mut self.turn)
+            {
                 // turn_token_usage is already cumulative. It is independent
                 // of the token_count baseline and can recover a truncated start.
                 if !turn.reported || report.turn > turn.count {

@@ -199,7 +199,7 @@ impl Sample {
 
 fn sample(line: &[u8]) -> Option<Sample> {
     // Drop non-statistics rows as raw bytes. No transcript strings enter the model.
-    if line.len() > 32768 || !line.windows(13).any(|w| w == br#""token_count""#) {
+    if line.len() > 32768 || !std::str::from_utf8(line).ok()?.contains(r#""token_count""#) {
         return None;
     }
     let row: Row = serde_json::from_slice(line).ok()?;
@@ -268,6 +268,13 @@ impl Activity {
     // Initial scans publish only the latest event. Preserve a real start when
     // several usage snapshots have already followed it in the same tail.
     fn follow(mut self, previous: Option<&Self>) -> Self {
+        if self.mood == Mood::Working {
+            if let Some(done) = previous.filter(|p| {
+                p.session == self.session && p.turn == self.turn && p.mood != Mood::Working
+            }) {
+                return done.clone();
+            }
+        }
         if self.reported.is_some() {
             self.started_at = previous
                 .filter(|p| p.turn == self.turn && p.session == self.session)
@@ -296,8 +303,8 @@ struct Report<'a> {
     thread_id: &'a str,
     turn_id: &'a str,
     root_turn_id: &'a str,
-    turn_token_usage: Totals,
-    usage: Request,
+    turn_token_usage: Option<Totals>,
+    usage: Option<Request>,
 }
 
 fn attribution(line: &[u8], session: &str) -> Option<Activity> {
@@ -310,12 +317,15 @@ fn attribution(line: &[u8], session: &str) -> Option<Activity> {
     {
         return None;
     }
-    let mut reported = p.usage.detail();
-    let count = p.turn_token_usage.total_tokens;
-    if reported.last.is_some_and(|n| n > count) {
+    let mut reported = p.usage.map(Request::detail).unwrap_or_default();
+    reported.turn = p.turn_token_usage.map(|t| t.total_tokens);
+    if reported
+        .last
+        .zip(reported.turn)
+        .is_some_and(|(n, count)| n > count)
+    {
         return None;
     }
-    reported.turn = Some(count);
     Some(Activity {
         session: fingerprint(session),
         turn: fingerprint((session, p.turn_id)),
@@ -350,13 +360,13 @@ struct Lifecycle<'a> {
 }
 
 fn activity(line: &[u8], session: &str) -> Option<Activity> {
-    if line.len() <= 32768 && line.windows(20).any(|w| w == br#""token_usage_record""#) {
-        return attribution(line, session);
+    let text = std::str::from_utf8(line).ok()?;
+    if line.len() <= 32768 && text.contains(r#""token_usage_record""#) {
+        if let Some(report) = attribution(line, session) {
+            return Some(report);
+        }
     }
-    if !line
-        .windows(6)
-        .any(|s| s == br#""task_"# || s == br#""turn_"#)
-    {
+    if !text.contains(r#""task_"#) && !text.contains(r#""turn_"#) {
         return None;
     }
     // Deserialize the complete lifecycle record even when the assistant reply is
@@ -402,13 +412,27 @@ fn activity(line: &[u8], session: &str) -> Option<Activity> {
     })
 }
 
+fn session_id(path: &Path) -> Option<&str> {
+    let name = path.file_stem()?.to_str()?;
+    name.get(name.len().checked_sub(36)?..)
+}
+
 struct Tail {
+    signal: Option<Activity>,
+    read_size: Option<u64>,
     file: File,
     offset: u64,
     last: Sample,
 }
 
 impl Tail {
+    fn hint(&self) -> discovery::Hint {
+        self.signal
+            .as_ref()
+            .map(discovery::Hint::event)
+            .unwrap_or_default()
+    }
+
     fn selected(path: &Path) -> Option<Self> {
         let name = path.file_name()?.to_str()?;
         if !name.starts_with("rollout-")
@@ -419,10 +443,49 @@ impl Tail {
             return None;
         }
         Some(Self {
+            signal: None,
+            read_size: None,
             file: open(path)?,
             offset: 0,
             last: Sample::default(),
         })
+    }
+
+    // Large tool results can push all turn markers out of the usual 256 KiB
+    // window. Grow only across a gap and stop at a complete, validated signal.
+    fn window(&mut self, session: &str, end: u64) -> Option<(u64, Vec<u8>)> {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        let mut data = Vec::new();
+        let mut start = end;
+        let mut size = TAIL;
+        loop {
+            let from = self.offset.max(end.saturating_sub(size));
+            let added = (start - from) as usize;
+            let old = data.len();
+            data.resize(old + added, 0);
+            data.copy_within(..old, added);
+            self.file.seek(SeekFrom::Start(from)).ok()?;
+            self.file.read_exact(&mut data[..added]).ok()?;
+            start = from;
+            if start == self.offset {
+                return Some((start, data));
+            }
+            // Never interpret a cut JSON fragment, including on the next poll.
+            let first = data.iter().position(|b| *b == b'\n').map(|i| i + 1);
+            if first.is_some_and(|i| {
+                data[i..]
+                    .split_inclusive(|b| *b == b'\n')
+                    .any(|line| line.ends_with(b"\n") && activity(line, session).is_some())
+            }) || size == LIMIT
+            {
+                let Some(skip) = first else {
+                    return Some((self.offset, Vec::new()));
+                };
+                data.drain(..skip);
+                return Some((start + skip as u64, data));
+            }
+            size *= 2;
+        }
     }
 
     fn update(
@@ -433,25 +496,25 @@ impl Tail {
         ledger: &mut Ledger,
     ) -> Option<Sample> {
         let end = self.file.metadata().ok()?.len();
-        if end < self.offset {
+        if self.read_size == Some(end) {
+            return Some(self.last.clone());
+        }
+        if self.read_size.is_some_and(|size| end < size) {
+            self.signal = None;
             self.offset = 0;
             self.last = Sample::default();
         }
-        if self.offset == end {
-            return Some(self.last.clone());
-        }
+
         let baseline = self.offset == 0;
-        let start = self.offset.max(end.saturating_sub(TAIL));
-        self.file.seek(SeekFrom::Start(start)).ok()?;
-        let mut data = Vec::new();
-        self.file
-            .by_ref()
-            .take(end - start)
-            .read_to_end(&mut data)
-            .ok()?;
+        let (start, data) = self.window(session, end)?;
+        // Never bridge a gap using token deltas from different turns.
+        let mut continuous = start == self.offset;
+        if !continuous {
+            self.signal = None;
+        }
+        self.read_size = Some(end);
         // Re-read incomplete lines next time. Never retain a conversation fragment.
-        let mut skip = self.offset != start;
-        let mut latest_activity = None;
+        let mut found = false;
         let mut stream = ledger.stream(fingerprint(session));
         self.offset = start;
         for line in data.split_inclusive(|b| *b == b'\n') {
@@ -461,27 +524,53 @@ impl Tail {
             let fresh = stream
                 .as_deref_mut()
                 .is_some_and(|s| s.advance(self.offset, self.offset + line.len() as u64));
-            if !skip {
-                if let Some(next) = sample(line) {
-                    if let Some(s) = stream.as_deref_mut().filter(|_| fresh) {
-                        s.observe(&next);
-                    }
-                    self.last.merge(next);
-                } else if let Some(event) = activity(line, session) {
-                    if let Some(s) = stream.as_deref_mut().filter(|_| fresh) {
-                        s.activity(&event);
-                    }
-                    if baseline {
-                        latest_activity = Some(event.follow(latest_activity.as_ref()));
-                    } else if event.mood == Mood::Working || event.stamp >= started {
-                        events.push(event);
+            if let Some(next) = sample(line) {
+                if let Some(s) = stream.as_deref_mut().filter(|_| fresh) {
+                    s.observe(&next);
+                }
+                // Older clients may send only cumulative counts after a start.
+                // Repeated quota snapshots cannot keep a stale task alive.
+                if continuous
+                    && fresh
+                    && self.last.total.zip(next.total).is_some_and(|(a, b)| b > a)
+                {
+                    if let (Some(e), Some(stamp)) = (self.signal.as_mut(), next.stamp) {
+                        if e.mood == Mood::Working
+                            && stamp > e.stamp
+                            && next.order >= self.last.order
+                        {
+                            e.stamp = stamp;
+                            found = true;
+                            if !baseline {
+                                events.push(e.clone());
+                            }
+                        }
                     }
                 }
+                continuous |= next.total.is_some();
+                self.last.merge(next);
+            } else if let Some(event) = activity(line, session) {
+                if let Some(s) = stream.as_deref_mut().filter(|_| fresh) {
+                    s.activity(&event);
+                }
+                found = true;
+                let event = event.follow(self.signal.as_ref());
+                if !baseline && (event.mood == Mood::Working || event.stamp >= started) {
+                    events.push(event.clone());
+                }
+                self.signal = Some(event);
             }
-            skip = false;
+
             self.offset += line.len() as u64;
         }
-        events.extend(latest_activity.filter(|e| e.mood == Mood::Working || e.stamp > started));
+        if baseline && found {
+            events.extend(
+                self.signal
+                    .as_ref()
+                    .filter(|e| e.mood == Mood::Working || e.stamp > started)
+                    .cloned(),
+            );
+        }
         Some(self.last.clone())
     }
 }
@@ -497,71 +586,7 @@ fn dated(root: &Path, day: &SYSTEMTIME) -> PathBuf {
 const QUICK_DAYS: u64 = 8;
 const DISCOVERY_DAYS: u64 = 31;
 const MAX_TAILS: usize = 12;
-fn recent(root: &Path, open: &[(PathBuf, Tail)], today: &SYSTEMTIME, days: u64) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    let now = SystemTime::now();
-    for age in 0..days {
-        let Some(day) = days_before(today, age) else {
-            continue;
-        };
-        let dir = dated(root, &day);
-        if !direct(&dir) {
-            continue;
-        }
-        let Ok(entries) = dir.read_dir() else {
-            continue;
-        };
-        for entry in entries.take(512).flatten() {
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            let Some(id) = name
-                .strip_prefix("rollout-")
-                .and_then(|s| s.strip_suffix(".jsonl"))
-            else {
-                continue;
-            };
-            if id.len() != 56
-                || !id
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() || c == b'-' || c == b'T')
-            {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-                if age < 2 || now.duration_since(modified).unwrap_or_default().as_secs() < 900 {
-                    candidates.push((modified, entry.path()));
-                }
-            }
-        }
-    }
-    // Keep following open files between wider discovery passes.
-    for (path, tail) in open {
-        if path.starts_with(root) && !candidates.iter().any(|(_, p)| p == path) {
-            if let Ok(time) = tail.file.metadata().and_then(|m| m.modified()) {
-                if time.elapsed().is_ok_and(|age| age.as_secs() < 86400) {
-                    candidates.push((time, path.clone()));
-                }
-            }
-        }
-    }
-    candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
-    // Keep the previous four-file fallback for quota. Read extra tails only for recent writes.
-    candidates
-        .into_iter()
-        .take(MAX_TAILS)
-        .enumerate()
-        .take_while(|(i, (modified, _))| {
-            *i < 4 || now.duration_since(*modified).unwrap_or_default().as_secs() < 900
-        })
-        .map(|(_, (_, path))| path)
-        .collect()
-}
+mod discovery;
 
 fn local_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
@@ -638,6 +663,7 @@ fn index_names_are_latest_scoped_and_sanitized() {
 }
 
 pub(super) struct Tracker {
+    discovery: discovery::Discovery,
     paths: Vec<(PathBuf, Tail)>,
     scanned: Option<Instant>,
     wide_scan: Option<Instant>,
@@ -648,6 +674,7 @@ pub(super) struct Tracker {
 impl Tracker {
     pub(super) fn new() -> Self {
         Self {
+            discovery: discovery::Discovery::default(),
             paths: Vec::new(),
             scanned: None,
             wide_scan: None,
@@ -668,10 +695,7 @@ impl Tracker {
             .unwrap_or_default()
             .as_secs();
         self.ledger.tick(week_start(), now);
-        if self
-            .scanned
-            .is_none_or(|t| t.elapsed().as_secs() >= if refresh { 1 } else { 8 })
-        {
+        if refresh || self.scanned.is_none_or(|t| t.elapsed().as_secs() >= 8) {
             let mut today = SYSTEMTIME::default();
             unsafe { GetLocalTime(&mut today) };
             let days = if refresh || self.wide_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
@@ -681,7 +705,10 @@ impl Tracker {
                 QUICK_DAYS
             };
             let paths = local_home()
-                .map(|b| recent(&b.join("sessions"), &self.paths, &today, days))
+                .map(|b| {
+                    self.discovery
+                        .recent(&b.join("sessions"), &self.paths, &today, days)
+                })
                 .unwrap_or_default();
             self.paths = paths
                 .into_iter()
@@ -700,9 +727,7 @@ impl Tracker {
             .paths
             .iter_mut()
             .filter_map(|(p, t)| {
-                let name = p.file_stem()?.to_str()?;
-                let session = name.get(name.len().saturating_sub(36)..)?;
-                t.update(session, &mut events, self.started, &mut self.ledger)
+                t.update(session_id(p)?, &mut events, self.started, &mut self.ledger)
             })
             .fold(Sample::default(), |mut combined, next| {
                 combined.merge(next);
@@ -718,9 +743,161 @@ impl Tracker {
 mod tests {
     use super::*;
 
+    fn fixture(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "xl-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn session(dir: &Path, n: u64) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        dir.join(format!(
+            "rollout-2026-12-30T08-00-00-00000000-0000-0000-0000-{n:012}.jsonl"
+        ))
+    }
+
+    fn marker(kind: &str, turn: &str, stamp: u64) -> String {
+        let row = serde_json::json!({"timestamp":"2025-01-01T10:00:00Z","type":"event_msg",
+        "payload":{"type":kind,"turn_id":turn,"started_at":stamp,"completed_at":stamp}});
+        format!("{row}\n")
+    }
+
+    #[test]
+    fn busy_main_survives_newer_finished_logs_and_resumes_without_mtime() {
+        use std::io::Write;
+        let root = fixture("busy");
+        let today = SYSTEMTIME {
+            wYear: 2027,
+            wMonth: 1,
+            wDay: 2,
+            ..Default::default()
+        };
+        let mut tracker = Tracker::new();
+        let now = tracker.started;
+        let path = session(&dated(&root, &days_before(&today, 20).unwrap()), 42);
+        let mut file = File::create(&path).unwrap();
+        write!(file, "{}", marker("task_complete", "before", now - 3000)).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        for i in 0..20 {
+            let path = session(&dated(&root, &today), i);
+            std::fs::write(path, marker("task_complete", "finished", now)).unwrap();
+        }
+        let selected = tracker.discovery.recent(&root, &[], &today, DISCOVERY_DAYS);
+        assert!(!selected.contains(&path));
+        write!(file, "{}", marker("task_started", "active", now - 90)).unwrap();
+        file.set_modified(UNIX_EPOCH).unwrap();
+        let selected = tracker.discovery.recent(&root, &[], &today, DISCOVERY_DAYS);
+        assert_eq!(selected.first(), Some(&path));
+        assert_eq!(selected.len(), MAX_TAILS);
+        let mut tail = Tail::selected(&path).unwrap();
+        let mut events = Vec::new();
+        tail.update(
+            session_id(&path).unwrap(),
+            &mut events,
+            now,
+            &mut tracker.ledger,
+        )
+        .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].mood, Mood::Working);
+        tracker.paths.push((path.clone(), tail));
+        let quick = tracker
+            .discovery
+            .recent(&root, &tracker.paths, &today, QUICK_DAYS);
+        assert_eq!(quick.first(), Some(&path));
+    }
+
+    #[test]
+    fn large_output_and_partial_finish_do_not_lose_or_repeat_transitions() {
+        use std::io::Write;
+        let path = session(&fixture("burst"), 1);
+        let mut file = File::create(&path).unwrap();
+        let mut tracker = Tracker::new();
+        let now = tracker.started;
+        let body = serde_json::json!({"type":"response_item","payload":{"text":"x".repeat(TAIL as usize*3)}});
+        writeln!(file, "{}{body}", marker("task_started", "one", now - 30)).unwrap();
+        let mut tail = Tail::selected(&path).unwrap();
+        let mut events = Vec::new();
+        tail.update("main", &mut events, now, &mut tracker.ledger)
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].started_at, Some(now - 30));
+        let end = marker("turn_complete", "one", now);
+        file.write_all(&end.as_bytes()[..25]).unwrap();
+        tail.update("main", &mut events, now, &mut tracker.ledger)
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        file.write_all(&end.as_bytes()[25..]).unwrap();
+        writeln!(file, "{body}").unwrap();
+        for _ in 0..2 {
+            tail.update("main", &mut events, now, &mut tracker.ledger)
+                .unwrap();
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].mood, Mood::Done);
+    }
+
+    #[test]
+    fn only_a_proven_increase_refreshes_an_open_turn() {
+        use std::io::Write;
+        let path = session(&fixture("growth"), 1);
+        let mut file = File::create(&path).unwrap();
+        let mut ledger = Ledger::default();
+        let now = utc("2025-01-01T10:00:00Z").unwrap();
+        ledger.tick(Some(now - 3600), now);
+        let count = |total| {
+            serde_json::json!({"type":"event_msg","timestamp":"2025-01-01T10:00:00Z",
+            "payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":total}}}})
+        };
+        writeln!(
+            file,
+            "{}{}",
+            marker("task_started", "main", now - 1200),
+            count(100)
+        )
+        .unwrap();
+        let mut tail = Tail::selected(&path).unwrap();
+        let mut events = Vec::new();
+        for total in [100, 100, 124, 124] {
+            writeln!(file, "{}", count(total)).unwrap();
+            tail.update("main", &mut events, now, &mut ledger).unwrap();
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].stamp, now - 1200);
+        assert_eq!(events[1].stamp, now);
+        assert_eq!(events[1].started_at, Some(now - 1200));
+        writeln!(
+            file,
+            "{}{}",
+            marker("task_complete", "main", now),
+            count(150)
+        )
+        .unwrap();
+        tail.update("main", &mut events, now, &mut ledger).unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2].mood, Mood::Done);
+    }
+
+    #[test]
+    fn attributed_signal_without_totals_does_not_override_a_terminal_event() {
+        let row=br#"{"timestamp":"2025-01-01T10:00:00Z","type":"token_usage_record","payload":{"thread_id":"main","turn_id":"one","root_turn_id":"one","usage":{"output_tokens":12}}}"#;
+        let report = activity(row, "main").unwrap();
+        assert_eq!(report.reported.unwrap().turn, None);
+        let done = activity(
+            marker("task_complete", "one", report.stamp).as_bytes(),
+            "main",
+        )
+        .unwrap();
+        assert_eq!(report.follow(Some(&done)).mood, Mood::Done);
+    }
+
     #[test]
     fn three_resumed_chats_survive_restart_and_finish_independently() {
-        use std::fs;
         use std::io::Write;
         let today = SYSTEMTIME {
             wYear: 2027,
@@ -728,23 +905,13 @@ mod tests {
             wDay: 2,
             ..Default::default()
         };
-        let root = std::env::temp_dir().join(format!(
-            "xl-resume-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = fixture("resume");
         let mut tracker = Tracker::new();
         let now = tracker.started;
         let mut files = Vec::new();
-        for age in [1, 2, 4, 20, 31] {
+        for age in [1, 2, 20, 31] {
             let dir = dated(&root, &days_before(&today, age).unwrap());
-            fs::create_dir_all(&dir).unwrap();
-            let path = dir.join(format!(
-                "rollout-2026-12-30T08-00-00-00000000-0000-0000-0000-{age:012}.jsonl"
-            ));
+            let path = session(&dir, age);
             let event = serde_json::json!({"timestamp":"2026-12-30T08:00:00Z","type":"event_msg",
                     "payload":{"type":"task_started","started_at":now-10,"turn_id":format!("turn-{age}")}});
             let mut file = File::create(&path).unwrap();
@@ -754,8 +921,8 @@ mod tests {
             }
             files.push(path);
         }
-        assert_eq!(recent(&root, &[], &today, 2), files[..1]);
-        let paths = recent(&root, &[], &today, DISCOVERY_DAYS);
+        assert_eq!(tracker.discovery.recent(&root, &[], &today, 2), files[..1]);
+        let paths = tracker.discovery.recent(&root, &[], &today, DISCOVERY_DAYS);
         assert_eq!(paths.len(), 3);
         assert!(files[..3].iter().all(|p| paths.contains(p)));
         tracker.paths = paths
@@ -778,7 +945,7 @@ mod tests {
             .all(|t| t.elapsed_secs.is_some_and(|n| n >= 9)));
         assert!(tracker.update(false).1.is_empty());
         let done = serde_json::json!({"timestamp":"2026-12-30T08:01:00Z","type":"event_msg",
-            "payload":{"type":"task_complete","completed_at":now,"turn_id":"turn-4"}});
+            "payload":{"type":"task_complete","completed_at":now,"turn_id":"turn-20"}});
         writeln!(
             OpenOptions::new().append(true).open(&files[2]).unwrap(),
             "{done}"

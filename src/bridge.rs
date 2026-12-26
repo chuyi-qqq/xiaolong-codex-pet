@@ -62,6 +62,8 @@ pub struct Usage {
     pub reasoning: Option<u64>,
 }
 
+const ACTIVE_SECS: u64 = 15 * 60;
+
 struct Turn {
     id: u64,
     change: Instant,
@@ -129,7 +131,7 @@ impl Model {
         if e.child {
             self.children.retain(|c| c.session != e.session);
             if e.mood == Mood::Working
-                && age < 900
+                && age < ACTIVE_SECS
                 && !self
                     .turns
                     .iter()
@@ -141,7 +143,13 @@ impl Model {
             return;
         }
         self.children.retain(|c| c.root != e.root);
-        if age >= if e.mood == Mood::Working { 900 } else { 1800 } {
+        if age
+            >= if e.mood == Mood::Working {
+                ACTIVE_SECS
+            } else {
+                1800
+            }
+        {
             return;
         }
         let Some(mut change) = Instant::now().checked_sub(Duration::from_secs(age)) else {
@@ -170,7 +178,7 @@ impl Model {
             if let Some(start) = started {
                 prior.started = Some(prior.started.map_or(start, |old| old.min(start)));
             }
-            if e.reported.is_some() && prior.active() {
+            if !resolved && prior.active() {
                 prior.change = prior.change.max(change);
             }
             // Tool/approval hooks outrank a delayed start. A final result can still
@@ -216,6 +224,12 @@ impl Model {
                         self.requests.truncate(1024);
                         self.hook_tokens =
                             Some(self.hook_tokens.unwrap_or(0).saturating_add(count));
+                    }
+                }
+                if matches!(p.outcome, Some(Outcome::Completed)) {
+                    if let Some(t) = self.turns.iter_mut().find(|t| t.id == p.turn && t.active()) {
+                        t.change = Instant::now();
+                        return false;
                     }
                 }
                 // Model requests can retry. A completed request is not a completed turn.
@@ -275,7 +289,7 @@ impl Model {
     fn visible(&self) -> impl Iterator<Item = &Turn> {
         self.turns
             .iter()
-            .filter(|t| t.active() && t.change.elapsed().as_secs() < 900)
+            .filter(|t| t.active() && t.change.elapsed().as_secs() < ACTIVE_SECS)
     }
     // Keep finished turns separate from the live count and exclude superseded
     // turns in the same session, even when a late Stop arrives out of order.
@@ -412,12 +426,12 @@ impl Model {
         for t in &self.turns {
             let age = t.change.elapsed().as_secs();
             if t.active() {
-                if age < 900 {
+                if age < ACTIVE_SECS {
                     if active == 0 || t.mood == Mood::Approval {
                         mood = t.mood;
                     }
                     active += 1;
-                } else if age < 930 && mood == Mood::Idle {
+                } else if age < ACTIVE_SECS + 30 && mood == Mood::Idle {
                     mood = Mood::Unknown;
                 }
             } else if age < 5 && mood == Mood::Idle {
@@ -432,7 +446,7 @@ impl Model {
         let assisting = active == 0
             && self.children.iter().any(|c| {
                 let age = now.saturating_sub(c.stamp);
-                age < 900 && latest.is_none_or(|t| t.change.elapsed().as_secs() > age + 1)
+                age < ACTIVE_SECS && latest.is_none_or(|t| t.change.elapsed().as_secs() > age + 1)
             });
         if assisting {
             mood = Mood::Working;
@@ -972,6 +986,23 @@ mod tests {
         assert!(view.elapsed_secs.is_none());
         assert!(view.tasks[0].elapsed_secs.unwrap() >= 4080);
         assert_eq!(view.tasks[1].elapsed_secs, None);
+    }
+
+    #[test]
+    fn successful_model_request_refreshes_active_hooks_but_never_reopens_a_stop() {
+        let mut m = Model::default();
+        m.apply(packet(Event::UserPromptSubmit, 1));
+        m.turns[0].change -= Duration::from_secs(ACTIVE_SECS + 1);
+        assert_eq!(m.snapshot().active, 0);
+        let mut request = packet(Event::PostModelRequest, 1);
+        request.outcome = Some(Outcome::Completed);
+        m.apply(request);
+        assert_eq!(m.snapshot().active, 1);
+        m.apply(packet(Event::Stop, 1));
+        let mut late = packet(Event::PostModelRequest, 1);
+        late.outcome = Some(Outcome::Completed);
+        m.apply(late);
+        assert_eq!(m.snapshot().active, 0);
     }
 
     #[test]

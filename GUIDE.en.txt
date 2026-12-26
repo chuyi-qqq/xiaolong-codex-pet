@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.0    Windows x64
+XiaoLong · Moon Blossom    0.12.1    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -97,9 +97,11 @@ USAGE
   30 minutes old and may lag behind your account.
   XiaoLong checks the last 31 date folders at startup, on refresh and about once
   a minute. It checks the last eight days about every eight seconds, with up to
-  512 entries per folder. It reads tails and new events from up to 12 recent logs.
-  To discover a session older than yesterday, the log needs a write in the last
-  15 minutes. Tasks drop out of the active list after 15 minutes without a signal.
+  512 entries per folder. Each pass can sample the last 8 KiB of up to 256 new
+  or changed logs. Active main tasks have priority over background sessions.
+  Up to 12 logs are followed at a time. If a large write obscures the last task
+  event, the reader can look back up to 8 MiB. File changes alone never start
+  a task. Tasks leave the active list after 15 minutes without a valid signal.
   Turn off Read recent tasks and usage to stop local tracking.
   The pet does not store or forward conversation bodies, log in or query online limits.
   This week counts observed token changes from local Monday midnight. Restarting,
