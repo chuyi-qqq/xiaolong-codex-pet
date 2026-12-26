@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.5    Windows x64
+XiaoLong · Moon Blossom    0.12.6    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -39,6 +39,8 @@ DESKTOP
   Hide sends XiaoLong to the tray and pauses drawing. Local task updates continue.
   Click the tray icon or launch xiaolong.exe again to bring her back.
   Hover over the icon for task and quota information. Badge privacy switches apply.
+  Desktop → Always on top restores the pet and badge if an ordinary window covers
+  them, without taking focus. Manual hiding and full-screen hiding still apply.
   Desktop → Full screen cycles through Fade and pass clicks, Hide and Unchanged.
   Borderless full screen on the same display triggers this setting. In fade mode,
   the character and badge let clicks pass through. Roaming and audio alerts pause.

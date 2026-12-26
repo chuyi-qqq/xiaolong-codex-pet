@@ -46,7 +46,7 @@ All task names, quota values and token counts in these previews are fictional. T
 | Open both once | Run **start-together.exe** with the Microsoft Store version of Codex |
 | Choose install and data folders | Run **pet-setup.exe**. Windows registration and hooks are optional |
 | Play a game | **Desktop → Full screen** cycles through fade, hide and unchanged. Fade lets clicks through and reuses a still frame. For windowed games, toggle **Game mode** for this run. Right-click the tray to change it |
-| Bring her back | Leave full screen or click the tray icon. Right-click the tray icon to unlock click-through |
+| Keep her visible | **Desktop → Always on top** restores the pet and badge if an ordinary window covers them, without taking focus. Click the tray icon to undo manual hiding. Right-click the tray icon to unlock click-through |
 
 Borderless full screen on the same monitor activates fade by default. XiaoLong stops roaming, mutes alerts and redraws the character only when her pose changes. A game using exclusive full screen may cover desktop windows.
 

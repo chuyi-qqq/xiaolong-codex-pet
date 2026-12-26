@@ -506,6 +506,9 @@ fn tray_text(hwnd: HWND, icon: HICON, action: u32, tip: &str) -> bool {
 fn toggle_pass(hwnd: HWND, pass: bool) {
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (style & WS_EX_TRANSPARENT != 0) == pass {
+            return;
+        }
         let style = if pass {
             style | WS_EX_TRANSPARENT
         } else {
@@ -936,9 +939,12 @@ impl Scene {
         }
         if !self.popup.is_open() && self.drag.is_none() {
             let was_quiet = self.resident.quiet();
-            let hidden = self
-                .resident
-                .update(self.hwnd, self.popup.hwnd, &self.prefs);
+            let hidden = self.resident.update(
+                self.hwnd,
+                self.popup.hwnd,
+                [self.badge.handle(), self.panel.handle()],
+                &self.prefs,
+            );
             if was_quiet != self.resident.quiet() {
                 self.sync_pass();
                 self.idle_since = now;
@@ -1467,7 +1473,7 @@ impl Scene {
             }
             50 => {
                 self.prefs.topmost = !self.prefs.topmost;
-                self.apply_topmost();
+                desktop::set_topmost(self.hwnd, self.prefs.topmost);
                 self.persist();
             }
             51 => {
@@ -1535,23 +1541,6 @@ impl Scene {
             _ => (),
         }
     }
-    fn apply_topmost(&self) {
-        unsafe {
-            SetWindowPos(
-                self.hwnd,
-                if self.prefs.topmost {
-                    HWND_TOPMOST
-                } else {
-                    HWND_NOTOPMOST
-                },
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            );
-        }
-    }
     fn suspend(&mut self) {
         unsafe {
             if IsWindowVisible(self.hwnd) != 0 {
@@ -1569,7 +1558,7 @@ impl Scene {
         self.resident.restore();
         self.move_to(self.pos.x, self.pos.y);
         self.idle_since = Instant::now();
-        self.apply_topmost();
+        desktop::set_topmost(self.hwnd, self.prefs.topmost);
         unsafe {
             ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             SetTimer(self.hwnd, 1, 40, None);
@@ -1611,7 +1600,7 @@ impl Scene {
             self.in_tray = tray(self.hwnd, self.icon, NIM_ADD);
             self.prefs.locked &= self.in_tray;
             self.sync_pass();
-            self.apply_topmost();
+            desktop::set_topmost(self.hwnd, self.prefs.topmost);
             self.draw(Pose::Idle, 0);
             if !self.surface.display(self.hwnd, self.pos) {
                 return Err(tr(
@@ -1958,6 +1947,15 @@ fn check_render(root: PathBuf) -> Result<(), String> {
             "7 天 余 47% · 74:30:00".into(),
         ];
         note.badge(rect, 96, Some("任务进行中"), &weekly);
+        toggle_pass(hwnd, false);
+        let stacking = desktop::check_stacking(
+            hwnd,
+            note.handle(),
+            POINT {
+                x: pt.x + 104,
+                y: pt.y + 104,
+            },
+        );
         let badge_hit = card_hit(&mut note, hwnd);
         note.badge_tasks(&[bridge::TaskRow {
             name: "面板排版".into(),
@@ -1993,12 +1991,19 @@ fn check_render(root: PathBuf) -> Result<(), String> {
         let roster_hit = card_hit(&mut note, hwnd);
         drop(note);
         DestroyWindow(hwnd);
-        let v = serde_json::json!({"hook_process":true,"frames":frames,"hit":hit,"clear":outside,"pass":pass, "game_hit_and_lock":game_hit,"game_restore":game_restored,"badge_hit_and_lock":badge_hit, "detail_hit_and_lock":detail_hit, "multi_hit_and_lock":multi_hit, "roster_hit_and_lock":roster_hit});
+        let v = serde_json::json!({
+            "hook_process": true, "stacking": stacking, "frames": frames,
+            "hit": hit, "clear": outside, "pass": pass,
+            "game_hit_and_lock": game_hit, "game_restore": game_restored,
+            "badge_hit_and_lock": badge_hit, "detail_hit_and_lock": detail_hit,
+            "multi_hit_and_lock": multi_hit, "roster_hit_and_lock": roster_hit
+        });
         let mut out = fs::File::create_new(root.join("checks.json")).map_err(|e| e.to_string())?;
         out.write_all(v.to_string().as_bytes())
             .map_err(|e| e.to_string())?;
         if !hit
             || !outside
+            || !stacking
             || !pass
             || !game_hit
             || !game_restored

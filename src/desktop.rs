@@ -59,6 +59,79 @@ fn fullscreen_on(owner: HWND, menu: HWND) -> bool {
     }
 }
 
+pub(super) fn set_topmost(hwnd: HWND, enabled: bool) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            if enabled {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+    }
+}
+
+fn ordinary(style: u32, ex: u32) -> bool {
+    style & (WS_VISIBLE | WS_MINIMIZE | WS_CHILD) == WS_VISIBLE
+        && ex & (WS_EX_TOPMOST | WS_EX_TRANSPARENT) == 0
+}
+
+fn overlaps(a: RECT, b: RECT) -> bool {
+    a.left.max(b.left) < a.right.min(b.right) && a.top.max(b.top) < a.bottom.min(b.bottom)
+}
+
+// A topmost flag can survive a broken Z order. The covering browser need
+// not be the foreground window, and the owned badge can still be on top.
+fn covered(hwnd: HWND, cards: [HWND; 2]) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    unsafe {
+        let mut above = hwnd;
+        // Bound the walk even if windows are reordered or destroyed mid-scan.
+        for _ in 0..128 {
+            above = GetWindow(above, GW_HWNDPREV);
+            if above.is_null() || above == hwnd {
+                break;
+            }
+            if !ordinary(
+                GetWindowLongW(above, GWL_STYLE) as u32,
+                GetWindowLongW(above, GWL_EXSTYLE) as u32,
+            ) || GetWindow(above, GW_OWNER) == hwnd
+            {
+                continue;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(above, &mut rect) == 0 || above == GetShellWindow() {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(
+                above,
+                DWMWA_CLOAKED as u32,
+                std::ptr::addr_of_mut!(cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            if cloaked == 0
+                && [hwnd, cards[0], cards[1]].into_iter().any(|h| {
+                    let mut target = RECT::default();
+                    !h.is_null()
+                        && IsWindowVisible(h) != 0
+                        && GetWindowRect(h, &mut target) != 0
+                        && overlaps(rect, target)
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Resident {
     manual: bool,
@@ -66,6 +139,7 @@ pub(super) struct Resident {
     quiet: bool,
     shade: u8,
     sampled: Option<Instant>,
+    raised: Option<Instant>,
     hint: String,
     tray_check: Option<Instant>,
 }
@@ -111,7 +185,7 @@ impl Resident {
         self.manual = true;
         self.tray_check = None;
     }
-    pub fn update(&mut self, hwnd: HWND, menu: HWND, prefs: &Prefs) -> bool {
+    pub fn update(&mut self, hwnd: HWND, menu: HWND, cards: [HWND; 2], prefs: &Prefs) -> bool {
         if self.manual {
             return true;
         }
@@ -120,10 +194,29 @@ impl Resident {
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(650))
         {
             self.sampled = Some(Instant::now());
-            return self.mode(
+            let hidden = self.mode(
                 prefs.avoid_fullscreen && !prefs.game && fullscreen_on(hwnd, menu),
                 prefs,
             );
+            if !hidden
+                && prefs.topmost
+                && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+            {
+                let pinned =
+                    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 };
+                if !pinned || covered(hwnd, cards) {
+                    if self
+                        .raised
+                        .is_none_or(|at| at.elapsed() >= Duration::from_secs(4))
+                    {
+                        set_topmost(hwnd, true);
+                        self.raised = Some(Instant::now());
+                    }
+                } else {
+                    self.raised = None;
+                }
+            }
+            return hidden;
         }
         self.hidden()
     }
@@ -219,6 +312,74 @@ pub(super) fn cadence(pose: Pose, eco: bool, dragging: bool) -> u32 {
     }
 }
 
+// Recreate a normal window covering a pet whose badge is still present.
+// Use a small, non-activating test window, never another app's window.
+pub(super) fn check_stacking(hwnd: HWND, badge: HWND, pt: POINT) -> bool {
+    unsafe {
+        // WindowFromPoint skips static text controls, so use a button as the occluder.
+        let cover = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            windows_sys::w!("BUTTON"),
+            null(),
+            WS_POPUP,
+            pt.x - 10,
+            pt.y - 10,
+            20,
+            20,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if cover.is_null() {
+            return false;
+        }
+        let cards = [badge, null_mut()];
+        let mut r = Resident::default();
+        let mut p = Prefs {
+            topmost: false,
+            avoid_fullscreen: false,
+            ..Default::default()
+        };
+        let focus = GetForegroundWindow();
+        set_topmost(hwnd, false);
+        SetWindowPos(
+            cover,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        r.update(hwnd, null_mut(), cards, &p);
+        let obscured = covered(hwnd, cards);
+        let blocked = WindowFromPoint(pt) == cover;
+        p.topmost = true;
+        r.put_away();
+        let hidden = r.update(hwnd, null_mut(), cards, &p) && WindowFromPoint(pt) == cover;
+        r.restore();
+        r.defer();
+        r.update(hwnd, null_mut(), cards, &p);
+        let recovered = WindowFromPoint(pt) == hwnd
+            && !covered(hwnd, cards)
+            && GetWindowLongW(badge, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        set_topmost(cover, true);
+        r.defer();
+        r.update(hwnd, null_mut(), cards, &p);
+        let clear = !covered(hwnd, cards);
+        let respected = WindowFromPoint(pt) == cover;
+        DestroyWindow(cover);
+        obscured
+            && blocked
+            && hidden
+            && recovered
+            && clear
+            && respected
+            && focus == GetForegroundWindow()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +411,45 @@ mod tests {
             WS_POPUP
         ));
         assert!(!covers_display(screen, screen, WS_CHILD));
+    }
+    #[test]
+    fn normal_browser_windows_count_but_pinned_or_invisible_overlays_do_not() {
+        let browser = WS_VISIBLE | WS_CAPTION | WS_MAXIMIZE;
+        assert!(ordinary(browser, 0));
+        assert!(ordinary(WS_VISIBLE | WS_POPUP, WS_EX_LAYERED));
+        assert!(!ordinary(browser | WS_MINIMIZE, 0));
+        assert!(!ordinary(browser & !WS_VISIBLE, 0));
+        assert!(!ordinary(browser, WS_EX_TOPMOST));
+        assert!(!ordinary(browser, WS_EX_TRANSPARENT));
+        assert!(!ordinary(browser | WS_CHILD, 0));
+    }
+    #[test]
+    fn only_actual_overlap_counts_even_on_a_secondary_screen() {
+        let pet = RECT {
+            left: -208,
+            right: 0,
+            top: 200,
+            bottom: 408,
+        };
+        assert!(overlaps(
+            pet,
+            RECT {
+                left: -1927,
+                right: 7,
+                top: -7,
+                bottom: 1047
+            }
+        ));
+        assert!(!overlaps(
+            pet,
+            RECT {
+                left: 0,
+                right: 1920,
+                ..pet
+            }
+        ));
+        assert!(!overlaps(pet, RECT { bottom: 200, ..pet }));
+        assert!(!overlaps(pet, RECT { right: -208, ..pet }));
     }
     #[test]
     fn manual_hide_survives_leaving_fullscreen() {
