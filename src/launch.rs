@@ -136,6 +136,45 @@ fn find_desktop() -> Option<OwnedHandle> {
     found
 }
 
+// A process lifetime bounds which unfinished local turns can belong to the
+// current desktop run. The process alone is never evidence of a running turn.
+#[derive(Default)]
+pub(crate) struct DesktopLifetime {
+    bound: Option<(OwnedHandle, u64)>,
+}
+
+impl DesktopLifetime {
+    pub(crate) fn start_time(&mut self) -> Option<u64> {
+        if let Some((process, since)) = &self.bound {
+            if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT {
+                return Some(*since);
+            }
+            self.bound = None;
+        }
+        let process = find_desktop()?;
+        let mut created = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        if unsafe {
+            GetProcessTimes(
+                process.as_raw_handle(),
+                &mut created,
+                &mut exit,
+                &mut kernel,
+                &mut user,
+            )
+        } == 0
+        {
+            return None;
+        }
+        let ticks = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+        let since = (ticks / 10_000_000).checked_sub(11_644_473_600)?;
+        self.bound = Some((process, since));
+        Some(since)
+    }
+}
+
 // Only a verified process exit may dismiss a linked pet. Closing or minimizing
 // a window, stopping the sign-in watcher, or failing to open a handle cannot.
 pub struct Companion {

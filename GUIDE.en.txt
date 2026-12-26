@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.1    Windows x64
+XiaoLong · Moon Blossom    0.12.2    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -101,7 +101,12 @@ USAGE
   or changed logs. Active main tasks have priority over background sessions.
   Up to 12 logs are followed at a time. If a large write obscures the last task
   event, the reader can look back up to 8 MiB. File changes alone never start
-  a task. Tasks leave the active list after 15 minutes without a valid signal.
+  a task. After 15 minutes of silence, Tracking means the last event for this
+  turn is still open in a readable log and belongs to the current Codex desktop
+  lifetime. The timer continues. Pending approvals keep their Review label.
+  Unknown keeps an unverified task visible without counting it as active.
+  A quiet turn can be recovered when XiaoLong restarts during the same desktop
+  run. Missing end events can leave stale rows. Codex is the source of truth.
   Turn off Read recent tasks and usage to stop local tracking.
   The pet does not store or forward conversation bodies, log in or query online limits.
   This week counts observed token changes from local Monday midnight. Restarting,

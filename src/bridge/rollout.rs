@@ -664,6 +664,8 @@ fn index_names_are_latest_scoped_and_sanitized() {
 
 pub(super) struct Tracker {
     discovery: discovery::Discovery,
+    desktop: crate::launch::DesktopLifetime,
+    pub(super) tracked: Vec<u64>,
     paths: Vec<(PathBuf, Tail)>,
     scanned: Option<Instant>,
     wide_scan: Option<Instant>,
@@ -675,6 +677,8 @@ impl Tracker {
     pub(super) fn new() -> Self {
         Self {
             discovery: discovery::Discovery::default(),
+            desktop: crate::launch::DesktopLifetime::default(),
+            tracked: Vec::new(),
             paths: Vec::new(),
             scanned: None,
             wide_scan: None,
@@ -695,15 +699,21 @@ impl Tracker {
             .unwrap_or_default()
             .as_secs();
         self.ledger.tick(week_start(), now);
+        let mut rebound = false;
         if refresh || self.scanned.is_none_or(|t| t.elapsed().as_secs() >= 8) {
+            let since = self.desktop.start_time();
+            rebound = since != self.discovery.desktop_since;
+            self.discovery.desktop_since = since;
             let mut today = SYSTEMTIME::default();
             unsafe { GetLocalTime(&mut today) };
-            let days = if refresh || self.wide_scan.is_none_or(|t| t.elapsed().as_secs() >= 60) {
-                self.wide_scan = Some(Instant::now());
-                DISCOVERY_DAYS
-            } else {
-                QUICK_DAYS
-            };
+            let days =
+                if rebound || refresh || self.wide_scan.is_none_or(|t| t.elapsed().as_secs() >= 60)
+                {
+                    self.wide_scan = Some(Instant::now());
+                    DISCOVERY_DAYS
+                } else {
+                    QUICK_DAYS
+                };
             let paths = local_home()
                 .map(|b| {
                     self.discovery
@@ -723,11 +733,27 @@ impl Tracker {
             self.scanned = Some(Instant::now());
         }
         let mut events = Vec::new();
+        self.tracked.clear();
         let mut sample = self
             .paths
             .iter_mut()
             .filter_map(|(p, t)| {
-                t.update(session_id(p)?, &mut events, self.started, &mut self.ledger)
+                let before = events.len();
+                let sample =
+                    t.update(session_id(p)?, &mut events, self.started, &mut self.ledger)?;
+                if let Some(e) = t.signal.as_ref().filter(|e| {
+                    e.mood == Mood::Working
+                        && self
+                            .discovery
+                            .desktop_since
+                            .is_some_and(|start| (start..=now).contains(&e.stamp))
+                }) {
+                    self.tracked.push(e.turn);
+                    if rebound && before == events.len() {
+                        events.push(e.clone());
+                    }
+                }
+                Some(sample)
             })
             .fold(Sample::default(), |mut combined, next| {
                 combined.merge(next);
@@ -765,6 +791,80 @@ mod tests {
         let row = serde_json::json!({"timestamp":"2025-01-01T10:00:00Z","type":"event_msg",
         "payload":{"type":kind,"turn_id":turn,"started_at":stamp,"completed_at":stamp}});
         format!("{row}\n")
+    }
+
+    #[test]
+    fn restart_recovers_quiet_turn_in_current_desktop_only_and_late_end_closes_it() {
+        use std::io::Write;
+        let today = SYSTEMTIME {
+            wYear: 2027,
+            wMonth: 1,
+            wDay: 2,
+            ..Default::default()
+        };
+        let root = fixture("quiet");
+        let dir = dated(&root, &days_before(&today, 20).unwrap());
+        let path = session(&dir, 1);
+        let other = session(&dir, 2);
+        let mut tracker = Tracker::new();
+        let now = tracker.started;
+        let since = now - 14 * 3600;
+        let mut writer = File::create(&path).unwrap();
+        write!(
+            writer,
+            "{}",
+            marker("task_started", "long", now - 12 * 3600)
+        )
+        .unwrap();
+        writer.set_modified(UNIX_EPOCH).unwrap();
+        let mut previous = File::create(&other).unwrap();
+        write!(previous, "{}", marker("task_started", "old", since - 1)).unwrap();
+        previous.set_modified(UNIX_EPOCH).unwrap();
+        for n in 0..18 {
+            std::fs::write(
+                session(&dated(&root, &today), n),
+                marker("task_complete", "other", now),
+            )
+            .unwrap();
+        }
+        tracker.discovery.desktop_since = Some(since);
+        let selection = tracker.discovery.recent(&root, &[], &today, DISCOVERY_DAYS);
+        assert_eq!(selection.first(), Some(&path));
+        assert!(!selection.contains(&other));
+        tracker
+            .paths
+            .push((path.clone(), Tail::selected(&path).unwrap()));
+        let mut model = super::super::Model::default();
+        let poll = |t: &mut Tracker, m: &mut super::super::Model| {
+            t.scanned = Some(Instant::now());
+            let (_, events) = t.update(false);
+            m.track(&t.tracked);
+            for e in events {
+                m.observe(e);
+            }
+            m.snapshot()
+        };
+        for _ in 0..2 {
+            let snap = poll(&mut tracker, &mut model);
+            assert_eq!(snap.active, 1);
+            assert_eq!(snap.tasks[0].state, "跟踪中");
+            assert!(snap.elapsed_secs.unwrap() >= 12 * 3600);
+        }
+        let quick = tracker
+            .discovery
+            .recent(&root, &tracker.paths, &today, QUICK_DAYS);
+        assert_eq!(quick.first(), Some(&path));
+        tracker.discovery.desktop_since = Some(now);
+        let missing = poll(&mut tracker, &mut model);
+        assert_eq!(missing.active, 0);
+        assert_eq!(missing.tasks[0].state, "待核实");
+        tracker.discovery.desktop_since = Some(since);
+        assert_eq!(poll(&mut tracker, &mut model).active, 1);
+        write!(writer, "{}", marker("turn_complete", "long", now)).unwrap();
+        let finished = poll(&mut tracker, &mut model);
+        assert_eq!(finished.active, 0);
+        assert_eq!(finished.tasks[0].state, "已完成");
+        assert!(tracker.tracked.is_empty());
     }
 
     #[test]

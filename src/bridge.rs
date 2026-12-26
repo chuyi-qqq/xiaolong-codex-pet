@@ -62,7 +62,7 @@ pub struct Usage {
     pub reasoning: Option<u64>,
 }
 
-const ACTIVE_SECS: u64 = 15 * 60;
+const QUIET_SECS: u64 = 15 * 60;
 
 struct Turn {
     id: u64,
@@ -70,6 +70,7 @@ struct Turn {
     started: Option<Instant>,
     mood: Mood,
     local: bool,
+    lost: bool,
     // Only the local lifecycle event can distinguish a successful terminal result
     // from a Stop hook or a failed (and possibly retried) model request.
     resolved: bool,
@@ -105,6 +106,8 @@ struct Model {
     titles_enabled: bool,
     titles: Vec<(u64, String)>,
     per_task: Vec<(u64, u64)>,
+    // Only unfinished turns still present in readable tails of this desktop run.
+    tracked: Vec<u64>,
     requests: VecDeque<u64>,
     hook_tokens: Option<u64>,
     file_tokens: Option<u64>,
@@ -118,6 +121,20 @@ struct Model {
 }
 
 impl Model {
+    fn track(&mut self, current: &[u64]) {
+        // A lost tail or a desktop restart removes corroboration, not the row.
+        // A later matching signal restores it without resetting the turn clock.
+        for turn in self.turns.iter_mut().filter(|t| t.active()) {
+            if current.contains(&turn.id) {
+                turn.lost = false;
+            } else if self.tracked.contains(&turn.id) {
+                turn.lost = true;
+            }
+        }
+        self.tracked.clear();
+        self.tracked.extend_from_slice(current);
+    }
+
     fn observe(&mut self, e: rollout::Activity) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -131,7 +148,7 @@ impl Model {
         if e.child {
             self.children.retain(|c| c.session != e.session);
             if e.mood == Mood::Working
-                && age < ACTIVE_SECS
+                && (age < QUIET_SECS || self.tracked.contains(&e.turn))
                 && !self
                     .turns
                     .iter()
@@ -143,12 +160,15 @@ impl Model {
             return;
         }
         self.children.retain(|c| c.root != e.root);
-        if age
-            >= if e.mood == Mood::Working {
-                ACTIVE_SECS
-            } else {
-                1800
+        if e.mood == Mood::Working {
+            if age >= QUIET_SECS && !self.tracked.contains(&e.turn) {
+                return;
             }
+        } else if age >= 1800
+            && !self.turns.iter().any(|t| {
+                t.active()
+                    && (t.id == e.turn || (e.session_abort() && t.session == Some(e.session)))
+            })
         {
             return;
         }
@@ -178,8 +198,9 @@ impl Model {
             if let Some(start) = started {
                 prior.started = Some(prior.started.map_or(start, |old| old.min(start)));
             }
-            if !resolved && prior.active() {
-                prior.change = prior.change.max(change);
+            if !resolved && prior.active() && change > prior.change {
+                prior.lost = false;
+                prior.change = change;
             }
             // Tool/approval hooks outrank a delayed start. A final result can still
             // settle a turn whose Stop hook was lost, or correct a provisional Stop.
@@ -203,6 +224,7 @@ impl Model {
             mood: e.mood,
             change,
             local: true,
+            lost: false,
             resolved,
             session: Some(e.session),
             root: Some(e.root),
@@ -229,6 +251,7 @@ impl Model {
                 if matches!(p.outcome, Some(Outcome::Completed)) {
                     if let Some(t) = self.turns.iter_mut().find(|t| t.id == p.turn && t.active()) {
                         t.change = Instant::now();
+                        t.lost = false;
                         return false;
                     }
                 }
@@ -272,12 +295,16 @@ impl Model {
             root = last.root;
             self.turns.remove(i);
         }
+        if matches!(p.event, Event::UserPromptSubmit) && session.is_some() {
+            self.turns.retain(|t| t.session != session || !t.active());
+        }
         self.turns.push_front(Turn {
             id: p.turn,
             started,
             change: Instant::now(),
             mood: next,
             local: false,
+            lost: false,
             resolved: next == Mood::Interrupted,
             session,
             root,
@@ -286,10 +313,14 @@ impl Model {
         next == Mood::Done
     }
 
+    fn live(&self, t: &Turn) -> bool {
+        t.active()
+            && !t.lost
+            && (t.change.elapsed().as_secs() < QUIET_SECS || self.tracked.contains(&t.id))
+    }
+
     fn visible(&self) -> impl Iterator<Item = &Turn> {
-        self.turns
-            .iter()
-            .filter(|t| t.active() && t.change.elapsed().as_secs() < ACTIVE_SECS)
+        self.turns.iter().filter(|t| self.live(t))
     }
     // Keep finished turns separate from the live count and exclude superseded
     // turns in the same session, even when a late Stop arrives out of order.
@@ -332,6 +363,19 @@ impl Model {
             }
         }
         items.truncate(4);
+        // Loss of corroboration is not a completion. Keep the identity visible
+        // without counting an uncertain turn or summing its tokens as active.
+        for t in self.turns.iter().filter(|t| t.active() && !self.live(t)) {
+            if items.len() == 4 {
+                break;
+            }
+            if !items
+                .iter()
+                .any(|other| other.session.is_some() && other.session == t.session)
+            {
+                items.push(t);
+            }
+        }
         items.extend(recent);
         (items, active.saturating_sub(4))
     }
@@ -359,7 +403,7 @@ impl Model {
                 };
                 let code = (t.session.unwrap_or(t.id) % 10000) as u16;
                 TaskRow {
-                    elapsed_secs: t.started.map(|at| {
+                    elapsed_secs: t.started.filter(|_| !t.active() || self.live(t)).map(|at| {
                         if t.active() {
                             at.elapsed()
                         } else {
@@ -369,6 +413,12 @@ impl Model {
                     }),
                     name: named.unwrap_or_else(|| tr_format!("任务 {code:04}", "Task {code:04}")),
                     state: match t.mood {
+                        _ if t.active() && !self.live(t) => "待核实",
+                        Mood::Thinking | Mood::Working
+                            if t.change.elapsed().as_secs() >= QUIET_SECS =>
+                        {
+                            "跟踪中"
+                        }
                         Mood::Approval => "等确认",
                         Mood::Thinking => "思考中",
                         Mood::Working => "进行中",
@@ -422,17 +472,20 @@ impl Model {
     }
     fn snapshot(&self) -> Snapshot {
         let mut active = 0;
+        let mut pending = false;
+        let mut quiet = false;
         let mut mood = Mood::Idle;
         for t in &self.turns {
             let age = t.change.elapsed().as_secs();
             if t.active() {
-                if age < ACTIVE_SECS {
+                if self.live(t) {
+                    quiet |= age >= QUIET_SECS;
                     if active == 0 || t.mood == Mood::Approval {
                         mood = t.mood;
                     }
                     active += 1;
-                } else if age < ACTIVE_SECS + 30 && mood == Mood::Idle {
-                    mood = Mood::Unknown;
+                } else {
+                    pending = true;
                 }
             } else if age < 5 && mood == Mood::Idle {
                 mood = t.mood;
@@ -446,16 +499,22 @@ impl Model {
         let assisting = active == 0
             && self.children.iter().any(|c| {
                 let age = now.saturating_sub(c.stamp);
-                age < ACTIVE_SECS && latest.is_none_or(|t| t.change.elapsed().as_secs() > age + 1)
+                (age < QUIET_SECS || self.tracked.contains(&c.turn))
+                    && latest.is_none_or(|t| t.change.elapsed().as_secs() > age + 1)
             });
         if assisting {
             mood = Mood::Working;
             active = 1;
         }
+        if pending && mood == Mood::Idle {
+            mood = Mood::Unknown;
+        }
         let task = match mood {
             Mood::Approval => "等待确认",
             _ if assisting => "协作处理中",
             _ if active > 1 => "多任务进行中",
+            _ if quiet => "跟踪中",
+            Mood::Unknown if pending => "状态待确认",
             Mood::Thinking => "正在思考",
             Mood::Working => "任务进行中",
             _ if latest.is_none_or(|t| t.change.elapsed().as_secs() >= 1800)
@@ -605,6 +664,7 @@ impl Bridge {
             m.usage_stamp = None;
             m.titles.clear();
             m.per_task.clear();
+            m.tracked.clear();
             m.children.clear();
             m.recorded = None;
             m.turns.retain(|turn| !turn.local);
@@ -989,10 +1049,99 @@ mod tests {
     }
 
     #[test]
+    fn quiet_approval_and_work_keep_distinct_names_and_end_independently() {
+        let mut m = Model {
+            local_enabled: true,
+            titles_enabled: true,
+            titles: vec![(1, "Build".into()), (2, "Review".into())],
+            ..Default::default()
+        };
+        m.track(&[1, 2]);
+        for (id, event) in [(1, Event::UserPromptSubmit), (2, Event::PermissionRequest)] {
+            let mut p = packet(event, id);
+            p.session = Some(id);
+            m.apply(p);
+            m.turns[0].change -= Duration::from_secs(48 * 3600);
+        }
+        let s = m.snapshot();
+        assert_eq!(s.active, 2);
+        assert_eq!(s.mood, Mood::Approval);
+        assert_eq!(s.tasks[0].state, "等确认");
+        assert_eq!(s.tasks[0].name, "Review");
+        assert_eq!(s.tasks[1].name, "Build");
+        assert_eq!(s.tasks[1].state, "跟踪中");
+        m.apply(packet(Event::Interrupt, 2));
+        assert_eq!(m.snapshot().active, 1);
+        assert_eq!(m.snapshot().task, "跟踪中");
+        m.apply(packet(Event::Stop, 1));
+        assert_eq!(m.snapshot().active, 0);
+    }
+
+    #[test]
+    fn losing_evidence_preserves_the_name_and_excludes_unverified_tokens() {
+        let mut m = Model {
+            local_enabled: true,
+            titles_enabled: true,
+            titles: vec![(12, "Build".into())],
+            per_task: vec![(1, 100)],
+            ..Default::default()
+        };
+        let mut start = packet(Event::UserPromptSubmit, 1);
+        start.session = Some(12);
+        m.apply(start);
+        m.track(&[1]);
+        m.track(&[]);
+        let lost = m.snapshot();
+        assert_eq!(lost.active, 0);
+        assert_eq!(lost.usage.turn, None);
+        assert_eq!(lost.task, "状态待确认");
+        assert_eq!(lost.tasks[0].name, "Build");
+        assert_eq!(lost.tasks[0].state, "待核实");
+        m.track(&[1]);
+        assert_eq!(m.snapshot().active, 1);
+        m.turns[0].change -= Duration::from_secs(3600);
+        m.track(&[]);
+        let mut new = packet(Event::UserPromptSubmit, 2);
+        new.session = Some(12);
+        m.apply(new);
+        let next = m.snapshot();
+        assert_eq!((next.active, next.tasks.len()), (1, 1));
+        assert_eq!(next.tasks[0].tokens, None);
+    }
+
+    #[test]
+    fn resume_after_sleep_applies_old_completion_without_replaying_celebration() {
+        let mut m = Model::default();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = |mood, stamp| rollout::Activity {
+            session: 1,
+            turn: 2,
+            root: 2,
+            child: false,
+            mood,
+            stamp,
+            reported: None,
+            started_at: None,
+        };
+        m.track(&[2]);
+        m.observe(event(Mood::Working, now - 7200));
+        assert_eq!(m.snapshot().active, 1);
+        m.track(&[]);
+        m.observe(event(Mood::Done, now - 3600));
+        assert_eq!(m.snapshot().mood, Mood::Idle);
+        assert!(m.snapshot().tasks.is_empty());
+        m.observe(event(Mood::Working, now - 7200));
+        assert_eq!(m.snapshot().active, 0);
+    }
+
+    #[test]
     fn successful_model_request_refreshes_active_hooks_but_never_reopens_a_stop() {
         let mut m = Model::default();
         m.apply(packet(Event::UserPromptSubmit, 1));
-        m.turns[0].change -= Duration::from_secs(ACTIVE_SECS + 1);
+        m.turns[0].change -= Duration::from_secs(QUIET_SECS + 1);
         assert_eq!(m.snapshot().active, 0);
         let mut request = packet(Event::PostModelRequest, 1);
         request.outcome = Some(Outcome::Completed);

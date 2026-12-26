@@ -11,6 +11,7 @@ const PROBE_BUDGET: usize = 256;
 pub(super) struct Hint {
     stamp: u64,
     main: bool,
+    terminal: bool,
 }
 
 impl Hint {
@@ -18,6 +19,7 @@ impl Hint {
         Self {
             stamp: e.stamp,
             main: !e.child && e.mood == Mood::Working,
+            terminal: e.mood != Mood::Working,
         }
     }
 
@@ -43,8 +45,10 @@ impl Hint {
             }
             if let Some(event) = activity(line, id) {
                 hint = Self::event(&event);
-            } else if let Ok(row) = serde_json::from_slice::<Envelope>(line) {
-                hint.stamp = hint.stamp.max(utc(row.timestamp).unwrap_or_default());
+            } else if !hint.main && !hint.terminal {
+                if let Ok(row) = serde_json::from_slice::<Envelope>(line) {
+                    hint.stamp = hint.stamp.max(utc(row.timestamp).unwrap_or_default());
+                }
             }
         }
         Some(hint)
@@ -60,6 +64,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Discovery {
     cache: HashMap<PathBuf, Entry>,
+    pub(super) desktop_since: Option<u64>,
 }
 
 impl Discovery {
@@ -76,7 +81,21 @@ impl Discovery {
             .as_secs();
         let recent = |stamp| {
             now.checked_sub(stamp)
-                .is_some_and(|age| age < super::super::ACTIVE_SECS)
+                .is_some_and(|age| age < super::super::QUIET_SECS)
+        };
+        let rank = |h: Hint, changed: bool, fallback: bool| {
+            let current = self
+                .desktop_since
+                .is_some_and(|start| (start..=now).contains(&h.stamp));
+            if h.main && (recent(h.stamp) || current) {
+                3
+            } else if changed {
+                2
+            } else if recent(h.stamp) || fallback || (current && !h.terminal) {
+                1
+            } else {
+                0
+            }
         };
         let mut candidates = Vec::new();
         let mut budget = PROBE_BUDGET;
@@ -153,17 +172,9 @@ impl Discovery {
                     );
                 }
                 let hint = hint.unwrap_or_default();
-                let fresh = recent(hint.stamp);
-                let rank = if fresh && hint.main {
-                    3
-                } else if grew || tail.is_some_and(|t| t.read_size.is_some_and(|last| size > last))
-                {
-                    2
-                } else if fresh || recent(modified) || oversized {
-                    1
-                } else {
-                    0
-                };
+                let changed =
+                    grew || tail.is_some_and(|t| t.read_size.is_some_and(|last| size > last));
+                let rank = rank(hint, changed, recent(modified) || oversized);
                 if rank > 0 || age < 2 || tail.is_some() {
                     candidates.push((rank, hint.stamp.min(now), modified.min(now), path));
                 }
@@ -174,14 +185,7 @@ impl Discovery {
             for (path, t) in tails {
                 if path.starts_with(root) && !candidates.iter().any(|(_, _, _, p)| p == path) {
                     let h = t.hint();
-                    let rank = if recent(h.stamp) && h.main {
-                        3
-                    } else if recent(h.stamp) {
-                        1
-                    } else {
-                        0
-                    };
-                    candidates.push((rank, h.stamp, 0, path.clone()));
+                    candidates.push((rank(h, false, false), h.stamp, 0, path.clone()));
                 }
             }
         }

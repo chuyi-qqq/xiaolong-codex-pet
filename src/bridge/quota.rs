@@ -96,6 +96,7 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
             let totals = tracker.turn_totals();
             let mut m = c.model();
             if m.local_enabled && m.local_epoch == epoch {
+                m.track(&tracker.tracked);
                 m.per_task = totals;
                 m.file_tokens = sample.total;
                 m.usage = sample.usage;
