@@ -1,4 +1,4 @@
-XiaoLong · Moon Blossom    0.12.2    Windows x64
+XiaoLong · Moon Blossom    0.12.3    Windows x64
 简体中文请看 使用说明.txt
 
 FIRST LAUNCH
@@ -104,9 +104,15 @@ USAGE
   a task. After 15 minutes of silence, Tracking means the last event for this
   turn is still open in a readable log and belongs to the current Codex desktop
   lifetime. The timer continues. Pending approvals keep their Review label.
-  Unknown keeps an unverified task visible without counting it as active.
-  A quiet turn can be recovered when XiaoLong restarts during the same desktop
-  run. Missing end events can leave stale rows. Codex is the source of truth.
+  If the end event is missing, an explicit final answer followed by about 12 quiet
+  seconds changes the label to Replied. This does not confirm success. A later
+  result takes precedence and further work can restore the task.
+  With neither signal, the silence limit is one hour, or 24 hours for a known
+  tool or approval wait. There is no limit on total task duration. Without
+  corroboration a task can become Unknown sooner. Unknown tasks leave the active
+  count immediately and hide after 30 minutes. Fresh activity brings them back.
+  Restarting XiaoLong during the same Codex run can recover quiet turns.
+  Local records may lag. Check Codex for the definitive result.
   Turn off Read recent tasks and usage to stop local tracking.
   The pet does not store or forward conversation bodies, log in or query online limits.
   This week counts observed token changes from local Monday midnight. Restarting,

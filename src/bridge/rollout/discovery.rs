@@ -87,7 +87,10 @@ impl Discovery {
             let current = self
                 .desktop_since
                 .is_some_and(|start| (start..=now).contains(&h.stamp));
-            if h.main && (recent(h.stamp) || current) {
+            if h.main
+                && (recent(h.stamp)
+                    || (current && now.saturating_sub(h.stamp) < super::super::TOOL_WAIT_LIMIT))
+            {
                 3
             } else if changed {
                 2

@@ -417,7 +417,11 @@ fn session_id(path: &Path) -> Option<&str> {
     name.get(name.len().checked_sub(36)?..)
 }
 
+mod progress;
+
 struct Tail {
+    progress: progress::Progress,
+    reply_observed: bool,
     signal: Option<Activity>,
     read_size: Option<u64>,
     file: File,
@@ -429,6 +433,7 @@ impl Tail {
     fn hint(&self) -> discovery::Hint {
         self.signal
             .as_ref()
+            .filter(|_| !self.reply_observed)
             .map(discovery::Hint::event)
             .unwrap_or_default()
     }
@@ -443,6 +448,8 @@ impl Tail {
             return None;
         }
         Some(Self {
+            progress: progress::Progress::default(),
+            reply_observed: false,
             signal: None,
             read_size: None,
             file: open(path)?,
@@ -500,6 +507,7 @@ impl Tail {
             return Some(self.last.clone());
         }
         if self.read_size.is_some_and(|size| end < size) {
+            self.progress = progress::Progress::default();
             self.signal = None;
             self.offset = 0;
             self.last = Sample::default();
@@ -510,6 +518,7 @@ impl Tail {
         // Never bridge a gap using token deltas from different turns.
         let mut continuous = start == self.offset;
         if !continuous {
+            self.progress = progress::Progress::default();
             self.signal = None;
         }
         self.read_size = Some(end);
@@ -550,6 +559,7 @@ impl Tail {
                 continuous |= next.total.is_some();
                 self.last.merge(next);
             } else if let Some(event) = activity(line, session) {
+                self.progress.signal(&event, self.signal.as_ref());
                 if let Some(s) = stream.as_deref_mut().filter(|_| fresh) {
                     s.activity(&event);
                 }
@@ -559,6 +569,19 @@ impl Tail {
                     events.push(event.clone());
                 }
                 self.signal = Some(event);
+            } else if let Some(at) = self.progress.item(line, session, self.signal.as_ref()) {
+                if let Some(e) = self
+                    .signal
+                    .as_mut()
+                    .filter(|e| e.mood == Mood::Working && e.stamp < at)
+                {
+                    // Only renew a known turn. Never infer a new task or re-charge usage.
+                    e.stamp = at;
+                    found = true;
+                    if !baseline {
+                        events.push(e.clone());
+                    }
+                }
             }
 
             self.offset += line.len() as u64;
@@ -666,6 +689,8 @@ pub(super) struct Tracker {
     discovery: discovery::Discovery,
     desktop: crate::launch::DesktopLifetime,
     pub(super) tracked: Vec<u64>,
+    pub(super) replies: Vec<(u64, u64)>,
+    pub(super) tools: Vec<u64>,
     paths: Vec<(PathBuf, Tail)>,
     scanned: Option<Instant>,
     wide_scan: Option<Instant>,
@@ -679,6 +704,8 @@ impl Tracker {
             discovery: discovery::Discovery::default(),
             desktop: crate::launch::DesktopLifetime::default(),
             tracked: Vec::new(),
+            replies: Vec::new(),
+            tools: Vec::new(),
             paths: Vec::new(),
             scanned: None,
             wide_scan: None,
@@ -734,6 +761,8 @@ impl Tracker {
         }
         let mut events = Vec::new();
         self.tracked.clear();
+        self.replies.clear();
+        self.tools.clear();
         let mut sample = self
             .paths
             .iter_mut()
@@ -741,16 +770,28 @@ impl Tracker {
                 let before = events.len();
                 let sample =
                     t.update(session_id(p)?, &mut events, self.started, &mut self.ledger)?;
-                if let Some(e) = t.signal.as_ref().filter(|e| {
-                    e.mood == Mood::Working
-                        && self
-                            .discovery
-                            .desktop_since
-                            .is_some_and(|start| (start..=now).contains(&e.stamp))
-                }) {
-                    self.tracked.push(e.turn);
-                    if rebound && before == events.len() {
-                        events.push(e.clone());
+                t.reply_observed = false;
+                if let Some(e) = t.signal.as_ref().filter(|e| e.mood == Mood::Working) {
+                    if let Some(stamp) = t
+                        .progress
+                        .reply(e, now)
+                        .filter(|_| t.read_size == Some(t.offset))
+                    {
+                        self.replies.push((e.turn, stamp));
+                        t.reply_observed = true;
+                    }
+                    if self
+                        .discovery
+                        .desktop_since
+                        .is_some_and(|start| (start..=now).contains(&e.stamp))
+                    {
+                        self.tracked.push(e.turn);
+                        if t.progress.waiting() {
+                            self.tools.push(e.turn);
+                        }
+                        if rebound && before == events.len() {
+                            events.push(e.clone());
+                        }
                     }
                 }
                 Some(sample)
@@ -793,6 +834,116 @@ mod tests {
         format!("{row}\n")
     }
 
+    fn timestamp(seconds: u64) -> String {
+        let ft = (seconds + 11_644_473_600) * 10_000_000;
+        let file_time = FILETIME {
+            dwLowDateTime: ft as u32,
+            dwHighDateTime: (ft >> 32) as u32,
+        };
+        let mut t = SYSTEMTIME::default();
+        assert_ne!(unsafe { FileTimeToSystemTime(&file_time, &mut t) }, 0);
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+        )
+    }
+
+    #[test]
+    fn missing_completion_uses_final_phase_after_accounting_and_yields_to_real_events() {
+        use std::io::Write;
+        let mut t = Tracker::new();
+        let now = t.started;
+        let date = timestamp(now - 60);
+        let path = session(&fixture("final"), 1);
+        let mut file = File::create(&path).unwrap();
+        let id = session_id(&path).unwrap();
+        let final_row = serde_json::json!({"type":"response_item","timestamp":date,
+            "payload":{"role":"assistant","type":"message","phase":"final_answer"}});
+        let cost = serde_json::json!({"type":"token_usage_record","timestamp":date,
+            "payload":{"thread_id":id,"turn_id":"a","root_turn_id":"a","turn_token_usage":{"total_tokens":25}}});
+        let snapshot = serde_json::json!({"type":"event_msg","timestamp":date,
+            "payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":100}}}});
+        writeln!(
+            file,
+            "{}{final_row}\n{cost}\n{snapshot}",
+            marker("task_started", "a", now - 70)
+        )
+        .unwrap();
+        t.paths.push((path.clone(), Tail::selected(&path).unwrap()));
+        t.discovery.desktop_since = Some(now - 1000);
+        let mut m = super::super::Model::default();
+        let mut poll = || {
+            t.scanned = Some(Instant::now());
+            let (_, events) = t.update(false);
+            m.track(&t.tracked);
+            m.tools.clone_from(&t.tools);
+            for e in events {
+                m.observe(e)
+            }
+            m.reconcile(&t.replies);
+            m.snapshot()
+        };
+        for _ in 0..2 {
+            let s = poll();
+            assert_eq!(s.active, 0);
+            assert_eq!(s.task, "已回复");
+            assert_eq!(s.tasks[0].state, "已回复");
+            assert_ne!(s.mood, Mood::Done);
+        }
+        let resumed = serde_json::json!({"type":"response_item","timestamp":timestamp(now-20),"payload":{"type":"function_call"}});
+        writeln!(file, "{resumed}").unwrap();
+        assert_eq!(poll().active, 1);
+        write!(file, "{}", marker("turn_aborted", "a", now)).unwrap();
+        assert_eq!(poll().task, "已中断");
+    }
+
+    #[test]
+    fn only_explicit_assistant_finals_settle_and_only_for_the_matching_turn() {
+        let e = activity(marker("task_started", "a", 1).as_bytes(), "s").unwrap();
+        let mut state = progress::Progress::default();
+        let row = |role: &str, phase: &str| {
+            serde_json::to_vec(
+                &serde_json::json!({"type":"response_item","timestamp":timestamp(10),
+            "payload":{"type":"message","role":role,"phase":phase}}),
+            )
+            .unwrap()
+        };
+        for (role, phase) in [
+            ("assistant", "commentary"),
+            ("assistant", "partial_answer"),
+            ("user", "final_answer"),
+        ] {
+            state.item(&row(role, phase), "s", Some(&e));
+            assert_eq!(state.reply(&e, 100), None);
+        }
+        state.item(&row("assistant", "final_answer"), "s", Some(&e));
+        assert_eq!(state.reply(&e, 21), None);
+        assert_eq!(state.reply(&e, 22), Some(10));
+        let other = activity(marker("task_started", "b", 11).as_bytes(), "s").unwrap();
+        assert_eq!(state.reply(&other, 30), None);
+        state.item(&row("assistant", "commentary"), "s", Some(&e));
+        assert_eq!(state.reply(&e, 30), None);
+        state.item(&row("assistant", "final_answer"), "s", Some(&e));
+        state.signal(&other, Some(&e));
+        assert_eq!(state.reply(&other, 30), None);
+    }
+
+    #[test]
+    fn one_tool_returning_does_not_end_a_parallel_wait() {
+        let mut progress = progress::Progress::default();
+        for (kind, id, waiting) in [
+            ("function_call", "a", true),
+            ("function_call", "b", true),
+            ("function_call_output", "a", true),
+            ("function_call_output", "b", false),
+        ] {
+            let item = serde_json::json!({"timestamp":timestamp(10),"type":"response_item",
+                "payload":{"type":kind,"call_id":id}});
+            progress.item(&serde_json::to_vec(&item).unwrap(), "s", None);
+            assert_eq!(progress.waiting(), waiting);
+        }
+    }
+
     #[test]
     fn restart_recovers_quiet_turn_in_current_desktop_only_and_late_end_closes_it() {
         use std::io::Write;
@@ -816,6 +967,8 @@ mod tests {
             marker("task_started", "long", now - 12 * 3600)
         )
         .unwrap();
+        let stamp = timestamp(now - 12 * 3600);
+        writeln!(writer,"{}",serde_json::json!({"timestamp":stamp,"type":"response_item","payload":{"type":"function_call"}})).unwrap();
         writer.set_modified(UNIX_EPOCH).unwrap();
         let mut previous = File::create(&other).unwrap();
         write!(previous, "{}", marker("task_started", "old", since - 1)).unwrap();
@@ -839,6 +992,7 @@ mod tests {
             t.scanned = Some(Instant::now());
             let (_, events) = t.update(false);
             m.track(&t.tracked);
+            m.tools.clone_from(&t.tools);
             for e in events {
                 m.observe(e);
             }

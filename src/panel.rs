@@ -1396,6 +1396,7 @@ impl Mark {
             "未连接",
             "不可用",
             "已结束",
+            "已回复",
         ]
         .iter()
         .any(|word| task.contains(word))
@@ -2747,6 +2748,7 @@ mod tests {
         assert_eq!(Mark::task("暂无任务"), Mark::Rest);
         assert_eq!(Mark::task("状态待确认"), Mark::Missing);
         assert_eq!(Mark::task("本轮已结束"), Mark::Rest);
+        assert_eq!(Mark::task("已回复"), Mark::Rest);
     }
     #[test]
     fn owned_layer_is_only_present_when_needed() {

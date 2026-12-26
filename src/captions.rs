@@ -25,6 +25,7 @@ pub fn status(value: &str) -> &str {
         "活跃" => "Active",
         "已完成" => "Done",
         "已结束" => "Ended",
+        "已回复" => "Replied",
         "中断" => "Stopped",
         "失败" => "Failed",
         "异常" => "Error",

@@ -97,6 +97,7 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
             let mut m = c.model();
             if m.local_enabled && m.local_epoch == epoch {
                 m.track(&tracker.tracked);
+                m.tools.clone_from(&tracker.tools);
                 m.per_task = totals;
                 m.file_tokens = sample.total;
                 m.usage = sample.usage;
@@ -106,6 +107,7 @@ pub(super) fn worker(core: Weak<Core>, rx: mpsc::Receiver<bool>) {
                 for event in events {
                     m.observe(event);
                 }
+                m.reconcile(&tracker.replies);
                 let sessions = m.names_needed();
                 drop(m);
                 let titles = names.get(sessions, refresh);
